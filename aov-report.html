@@ -58,6 +58,12 @@
   table.t th{font-size:12px; color:var(--grey); text-transform:uppercase; letter-spacing:.03em;} table.t tr.grp td{background:var(--soft); font-weight:700;}
   table.t tr.click{cursor:pointer;} table.t tr.click:hover td{background:var(--red-tint);}
   .tw{overflow-x:auto;}
+  /* v2.1 QS edit window */
+  .qsov{position:fixed; inset:0; background:rgba(20,20,20,.45); z-index:200; display:flex; align-items:flex-start; justify-content:center; overflow-y:auto; padding:24px 12px;}
+  .qsed{background:#fff; border-radius:12px; max-width:640px; width:100%; padding:18px; box-shadow:0 10px 40px rgba(0,0,0,.25);}
+  .qsed .orig{font-size:12px; color:var(--grey); margin-top:3px;}
+  .qslog{border-left:3px solid var(--line); padding:4px 0 4px 10px; margin:0 0 10px;}
+  .btn.xs{padding:3px 9px; font-size:12px; min-height:0;}
   .chips{display:flex; gap:6px; flex-wrap:wrap; margin:0 0 12px;}
   .ph-grid{display:flex; flex-wrap:wrap; gap:10px;} .ph-grid figure{margin:0; width:150px;} .ph-grid img{width:150px; height:112px; object-fit:cover; border-radius:8px; border:1px solid var(--line);}
   .ph-grid figcaption{font-size:12px; color:var(--grey);}
@@ -101,7 +107,7 @@ import * as SWS from './sw-shared.js';
 import * as A from './aov-shared.js';
 const { esc } = A;
 
-const VERSION = "v2.0";
+const VERSION = "v2.1";
 document.getElementById('versionLabel').textContent = VERSION + ' · Management';
 const firebaseConfig = {
   apiKey: "AIzaSyB5foKhRfIMG91bD5QyT7hHd1XBbeQGucw",
@@ -193,7 +199,14 @@ async function load() {
 }
 const approvedRules = () => S.rules.find(r => r.status === 'Approved');
 const rulesObj = r => ({ ...A.clone(A.DEFAULT_RULES), ...((r && r.rules) || {}) });
-function render() { buildTabs(); $('view').innerHTML = ({ sites: sitesHTML, review: reviewHTML, issued: issuedHTML, rules: rulesHTML, audit: auditHTML }[S.tab])(); }
+// v2.1: typed text in the review boxes survives a redraw (e.g. after a QS edit is saved)
+const KEEP = ['qsNotes', 'limReason', 'limActions', 'retNote'];   // the correction boxes keep theirs in S.correct
+function render() {
+  const ctxKey = [S.tab, S.review && S.review.id, S.correct && S.correct.reportId].join('|'), kept = {};
+  if (S.lastCtx === ctxKey) KEEP.forEach(id => { const el = $(id); if (el) kept[id] = el.value; });
+  buildTabs(); $('view').innerHTML = ({ sites: sitesHTML, review: reviewHTML, issued: issuedHTML, rules: rulesHTML, audit: auditHTML }[S.tab])() + (S.ed ? editorHTML() : '');
+  Object.entries(kept).forEach(([id, v]) => { const el = $(id); if (el) el.value = v; }); S.lastCtx = ctxKey;
+}
 const tag = (c, t) => `<span class="tag ${c}">${esc(t)}</span>`;
 const setupTag = s => s.setupStatus === 'Approved' ? tag('ok', 'Set-up approved') : s.setupStatus === 'Ready for QS' ? tag('wait', 'Set-up to approve') : s.setupStatus === 'Changed' ? tag('wait', 'Changed since approval') : tag('', 'Set-up draft');
 const dueTag = s => { if (!s.dueMonth) return tag('', 'No report issued yet'); const st = A.dueState(s.dueMonth); return tag(st === 'overdue' ? 'over' : st === 'due' ? 'bad' : 'info', st === 'overdue' ? 'Overdue since ' + A.monthLabel(A.addMonths(s.dueMonth, 1)) : 'Due ' + A.monthLabel(s.dueMonth)); };
@@ -282,14 +295,18 @@ function visitCtx(v) {
   const rules = { ...A.clone(A.DEFAULT_RULES), ...(v.rulesSnapshot || {}) };
   return { site, rules, rulesApproved: !!v.rulesApproved && !v.testData, setupApproved: !!v.setupApprovedAtTest, visit: v };
 }
-function evalVisit(v, results) { const ctx = visitCtx(v), plan = A.buildPlan(ctx.site, v); return { ctx, plan, all: A.evaluateAll(plan, results || {}, ctx) }; }
+// v2.1: QS edits (kept on the visit) are laid over the engineer's answers.
+function evalVisit(v, raw, extra) { const ctx = visitCtx(v), plan = A.buildPlan(ctx.site, v); return judge(ctx, plan, raw, [...(v.qsEdits || []), ...(extra || [])]); }
+function judge(ctx, plan, raw, edits) { const results = A.applyQsEdits(raw || {}, edits); const all = A.evaluateAll(plan, results, ctx); return { ctx, plan, all, results, edits, defects: A.reportDefects(results, all.rows) }; }
+// The same for an issued report, from its frozen snapshot.
+function reportCtx(r) { const v = r.visit; return { site: r.site, rules: r.rules || A.DEFAULT_RULES, rulesApproved: !!v.rulesApproved, setupApproved: !!v.setupApprovedAtTest, visit: v }; }
+function evalReport(r, extra) { return judge(reportCtx(r), r.plan || A.buildPlan(r.site, r.visit), r.results || {}, [...(r.visit.qsEdits || []), ...(extra || [])]); }
 const STATE_TAG = { pass: ['ok', 'Pass'], fail: ['bad', 'Fail'], nottested: ['', 'Not tested'], unverified: ['wait', 'Unverified'], incomplete: ['wait', 'Not finished'], pending: ['wait', 'Not done'] };
 function reviewPanelHTML() {
   const v = S.visits.find(x => x._id === S.review.id); if (!v) return '';
   if (!S.results) return `<div class="card"><div class="loading-note">Loading the answers…</div></div>`;
-  const { ctx, plan, all } = evalVisit(v, S.results), site = ctx.site;
+  const J = evalVisit(v, S.results), { ctx, plan, all } = J, site = ctx.site;
   const notes = A.clientNotes(site, plan, all.rows, v.extraNotes);
-  const defects = Object.values(S.results).filter(r => r.kind === 'defect' && !r.removed).map(d => ({ ...d, fixed: fixedNote(d, all.rows) }));
   const liveSite = S.sites.find(s => s.siteRef === v.siteRef) || {};
   let h = `<div class="card"><div class="btns" style="margin-top:0"><button class="btn sm" data-closereview="1">Close</button></div><div class="small">${esc(v.siteRef)}</div><h2 class="gt-title">${esc(v.siteName)}</h2>
    <p class="gt-sub">${esc((A.VISIT_TYPES[v.visitType] || {}).label)} · ${A.longDate(v.date)} · ${esc((v.engineers || []).map(e => e.name).join(', '))}</p>`;
@@ -305,8 +322,7 @@ function reviewPanelHTML() {
   if ((v.change || {}).logic) h += `<div class="box bad"><h4>Panel or control logic changed</h4>QS decides the wider tests needed (interfaces, cause-and-effect, recommissioning).</div>`;
   const c = v.coordination || {};
   h += `<p class="small"><b>Fire alarm ref:</b> ${esc(c.faRef || '—')} · <b>ARC ref:</b> ${esc(c.arcRef || '—')} · <b>ARC confirmed:</b> ${esc({ yes: 'Yes', no: 'No', notChecked: 'Not checked', none: 'No ARC' }[c.arcReceipt] || '—')}${c.affected ? ' · <b>Affected:</b> ' + esc(c.affected) : ''}</p>`;
-  h += `<div class="tw"><table class="t"><tr><th>Check</th><th>Result</th><th>By</th></tr>${all.rows.map(x => { const t = STATE_TAG[x.ev.state]; return `<tr><td><b>${esc(x.check.title)}</b>${x.check.sub ? `<div class="small">${esc(x.check.sub)}</div>` : ''}${x.ev.why ? `<div class="small">${esc(x.ev.why)}</div>` : ''}${x.origEv ? `<div class="small">First result: ${esc(A.RESULT[x.origEv.state])}${x.origEv.why ? ' — ' + esc(x.origEv.why) : ''} (${x.retests.length} retest${x.retests.length > 1 ? 's' : ''})</div>` : ''}${x.latest && x.latest.cant ? `<div class="small">Couldn't do: ${esc(x.latest.cantWhy || '')}</div>` : ''}</td><td>${tag(t[0], t[1])}</td><td class="small">${esc((x.latest && x.latest.byName) || '')}${x.latest && x.latest.atISO ? '<br>' + A.shortDate(x.latest.atISO) + ' ' + A.timeLabel(x.latest.atISO) : ''}</td></tr>`; }).join('')}</table></div>`;
-  h += `<p class="section-label" style="margin-top:12px">Problems</p>${defects.length ? defects.map(d => `<div class="small">• [${esc(d.severity)}] ${esc(d.where ? d.where + ': ' : '')}${esc(d.text)}${d.rec ? ' — ' + esc(d.rec) : ''}${d.fixed ? ' <span class="tag ok">' + esc(d.fixed) + '</span>' : ''}</div>`).join('') : '<div class="small">None.</div>'}`;
+  h += checksTableHTML(J, 'review', v._id) + problemsHTML(J, 'review', v._id) + qsLogHTML(J.edits, J, 'Changes made by QS');
   h += `<div class="btns"><button class="btn sm" data-act="photos" data-id="${esc(v._id)}"><i class="ti ti-photo"></i> Show photos</button></div><div id="revPhotos">${S.photos ? photosHTML() : ''}</div>`;
   h += `<p class="section-label" style="margin-top:12px">Notes for the client</p><p class="small">Built from what was recorded. Change the wording if needed: this is what goes on the report.</p><textarea id="qsNotes" style="min-height:140px">${esc(v.qsNotes != null ? v.qsNotes : notes.map(n => '• ' + n.text).join('\n'))}</textarea>`;
   // return
@@ -334,6 +350,99 @@ function reviewPanelHTML() {
 }
 // A problem raised by a failed check that was put right and passed on a retest
 const fixedNote = (d, rows) => { if (!d.forKey) return ''; const x = rows.find(r => r.check.key === d.forKey); return x && x.retests.length && x.ev.state === 'pass' ? 'Put right: retest passed' : ''; };
+// ═══ QS EDITS (v2.1, Rob 16 Dec 2026) ═══
+// QS, Manager or Director can change anything on a visit, with a reason: an
+// answer, a reading, a result, a problem. Before issue the edits are saved on the
+// visit straight away. After issue they are gathered, then saved together as a
+// new issue that replaces the old one. The engineer's own answers are never
+// changed, and the log stays in the app (the report shows the corrected version).
+const RES_OPTS = [['', 'As worked out from the answers'], ['pass', 'Pass'], ['fail', 'Fail'], ['nottested', 'Not tested']];
+function checksTableHTML(J, mode, id) {
+  return `<div class="tw"><table class="t"><tr><th>Check</th><th>Result</th><th>By</th><th></th></tr>${J.all.rows.map(x => { const t = STATE_TAG[x.ev.state], q = (x.latest && x.latest._qs) || []; return `<tr><td><b>${esc(x.check.title)}</b>${x.check.sub ? `<div class="small">${esc(x.check.sub)}</div>` : ''}${x.ev.why ? `<div class="small">${esc(x.ev.why)}</div>` : ''}${x.origEv ? `<div class="small">First result: ${esc(A.RESULT[x.origEv.state])}${x.origEv.why ? ' — ' + esc(x.origEv.why) : ''} (${x.retests.length} retest${x.retests.length > 1 ? 's' : ''})</div>` : ''}${x.latest && x.latest.cant ? `<div class="small">Couldn't do: ${esc(x.latest.cantWhy || '')}</div>` : ''}${q.length ? `<div class="small"><span class="tag info">Changed by QS</span> ${esc(q.map(e => e.reason).join('; '))}</div>` : ''}</td><td>${tag(t[0], t[1])}</td><td class="small">${esc((x.latest && x.latest.byName) || '')}${x.latest && x.latest.atISO ? '<br>' + A.shortDate(x.latest.atISO) + ' ' + A.timeLabel(x.latest.atISO) : ''}</td><td><button class="btn xs" data-act="qsedit" data-mode="${mode}" data-id="${esc(id)}" data-key="${esc(x.check.key)}">Edit</button></td></tr>`; }).join('')}</table></div>`;
+}
+function problemsHTML(J, mode, id) {
+  return `<p class="section-label" style="margin-top:12px">Problems on the report</p><p class="small">One line per problem, from the latest result. A problem from a check that passed on a retest is left off.</p>${J.defects.length ? J.defects.map(d => `<div class="list-line"><div class="small">• [${esc(d.severity || '')}] ${esc(d.where ? d.where + ': ' : '')}${esc(d.text || '')}${d.rec ? ' — ' + esc(d.rec) : ''}${(d._qs || []).length ? ' <span class="tag info">Changed by QS</span>' : ''}</div><button class="btn xs" data-act="qsdefect" data-mode="${mode}" data-id="${esc(id)}" data-key="${esc(d._key)}">Edit</button></div>`).join('') : '<div class="small">None.</div>'}<div class="btns"><button class="btn sm" data-act="qsdefect" data-mode="${mode}" data-id="${esc(id)}" data-key="">+ Add a problem</button></div>`;
+}
+function qsLogHTML(edits, J, title) {
+  if (!(edits || []).length) return '';
+  const fmt = x => x === undefined || x === null || x === '' ? '(blank)' : String(x);
+  return `<details class="box" open><summary style="cursor:pointer;font-weight:700">${esc(title)} (${edits.length})</summary><p class="small">Kept in the app only. The report shows the corrected version.</p>${edits.slice().sort((a, b) => b.n - a.n).map(e => `<div class="qslog"><div class="small"><b>${esc(e.byName || '')}</b> · ${A.shortDate(String(e.at).slice(0, 10))} ${A.timeLabel(e.at)}${e.staged ? ' · <span class="tag wait">Not saved yet</span>' : ''}${e.issueNo ? ' · in issue ' + e.issueNo : ''}</div><div><b>${esc(e.what || '')}</b></div>${Object.keys(e.set || {}).filter(k => (e.labels || {})[k]).map(k => `<div class="small">${esc((e.labels || {})[k] || k)}: ${esc(fmt((e.old || {})[k]))} → ${esc(fmt(e.set[k]))}</div>`).join('')}${e.override !== undefined ? `<div class="small">Result: ${e.override ? esc(A.RESULT[e.override.state] || e.override.state) : 'as worked out from the answers'}</div>` : ''}${e.remove ? '<div class="small">Taken off the report</div>' : ''}<div class="small">Why: ${esc(e.reason || '')}</div></div>`).join('')}</details>`;
+}
+// Where an edit is going: the visit being reviewed, or the report being corrected.
+function edSource(mode, id) {
+  if (mode === 'review') { const v = S.visits.find(x => x._id === id); return v && { v, J: evalVisit(v, S.results), raw: S.results }; }
+  const r = S.reports.find(x => x.id === id); return r && { r, v: r.visit, J: evalReport(r, (S.correct || {}).edits), raw: r.results || {} };
+}
+function editorHTML() {
+  const e = S.ed, src = edSource(e.mode, e.id); if (!src) return '';
+  const { J } = src, site = J.ctx.site, fmtv = x => x === undefined || x === null ? '' : String(x);
+  let title, slots = [], rec, rawRec, extra = '';
+  if (e.defect) {
+    rec = e.key ? J.results[e.key] || {} : { severity: 'Needs fixing' }; rawRec = e.key ? src.raw[e.key] || {} : {};
+    title = e.key ? 'Edit a problem' : 'Add a problem';
+    slots = [{ path: 'severity', label: 'How bad?', input: 'select', options: [['Advisory', 'Advisory'], ['Needs fixing', 'Needs fixing'], ['Urgent', 'Urgent']] }, { path: 'where', label: 'Where', input: 'text' }, { path: 'text', label: 'What is wrong', input: 'area' }, { path: 'rec', label: 'What needs doing', input: 'area' }];
+    if (e.key) { const shown = J.defects.find(d => d._key === e.key); if (shown && shown.text !== rec.text) rec = { ...rec, text: shown.text }; extra = `<label class="tick"><input type="checkbox" id="qsRemove"> Take this problem off the report</label>`; }
+  } else {
+    const row = J.all.rows.find(x => x.check.key === e.key); if (!row) return '';
+    e.target = A.latestKeyOf(row); rec = row.latest || J.results[e.target] || {};   // with anything filled in later rawRec = src.raw[e.target] || {};
+    title = row.check.title + (row.check.sub ? ' — ' + row.check.sub : '');
+    slots = A.editSlots(row.check, rec, site);
+    const cur = rec._override ? rec._override.state : '';
+    extra = `<div class="fld" style="margin-top:10px"><label>Result</label><select id="qsOverride">${RES_OPTS.map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select><div class="orig">Worked out now: ${esc(A.RESULT[row.ev.state] || row.ev.state)}${row.ev.why ? ' — ' + esc(row.ev.why) : ''}</div></div>`;
+  }
+  e.slots = slots;
+  const field = (sl, i) => { const val = fmtv(A.getAt(rec, sl.path)), ov = fmtv(A.getAt(rawRec, sl.path)), orig = !e.defect || e.key ? (val !== ov ? `<div class="orig">Engineer's answer: ${esc(ov || '(blank)')}</div>` : '') : '';
+    const box = sl.input === 'select' ? `<select data-qs="${i}">${(sl.options.some(o => o[0] === val) ? sl.options : sl.options.concat([[val, val]])).map(([k, t]) => `<option value="${esc(k)}" ${k === val ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : sl.input === 'area' ? `<textarea data-qs="${i}">${esc(val)}</textarea>` : `<input type="text" data-qs="${i}" value="${esc(val)}">`;
+    return `<div class="fld" style="margin-bottom:8px"><label>${esc(sl.label)}</label>${box}${orig}</div>`; };
+  return `<div class="qsov"><div class="qsed"><p class="section-label">${e.mode === 'review' ? 'QS edit' : 'Correcting ' + esc(src.r.ref)}</p><h3 style="margin:0 0 10px">${esc(title)}</h3>${slots.map(field).join('')}${extra}<label class="l" style="margin-top:10px">Why are you changing it? <span style="color:var(--red)">*</span></label><textarea id="qsReason" placeholder="e.g. the engineer typed 1 V; the reading was 13.1 V"></textarea><div class="btns"><button class="btn green" data-act="qssave">Save the change</button><button class="btn" data-act="qscancel">Cancel</button></div></div></div>`;
+}
+async function saveQsEdit() {
+  const e = S.ed, src = edSource(e.mode, e.id); if (!src || S.busy) return;
+  const reason = ($('qsReason').value || '').trim(); if (!reason) return alert('Say why you are changing it.');
+  const J = src.J, target = e.defect ? (e.key || 'qsdef_' + A.newId('q')) : e.target;
+  const rec = e.defect && e.key ? { ...(J.results[e.key] || {}), text: (J.defects.find(d => d._key === e.key) || J.results[e.key] || {}).text } : ((J.all.rows.find(x => x.check.key === e.key) || {}).latest || J.results[target] || {});
+  const set = {}, old = {}, labels = {};
+  e.slots.forEach((sl, i) => { const el = document.querySelector(`[data-qs="${i}"]`); if (!el) return; const nv = el.value, ov = A.getAt(rec, sl.path), ovS = ov === undefined || ov === null ? '' : String(ov); if (nv !== ovS) { set[sl.path] = nv; old[sl.path] = ov === undefined ? null : ov; labels[sl.path] = sl.label; } });
+  const ed = { target, set, old, labels, reason, by: meEmail(), byName: meName(), at: new Date().toISOString() };
+  if (e.defect) { if (!e.key) Object.assign(set, { kind: 'defect', qsAdded: true }); if ($('qsRemove') && $('qsRemove').checked) ed.remove = true; ed.what = 'Problem: ' + (set.text || rec.text || '').slice(0, 80); }
+  else { const row = J.all.rows.find(x => x.check.key === e.key); ed.what = row.check.title + (row.check.sub ? ' — ' + row.check.sub : ''); const ns = $('qsOverride').value, cs = rec._override ? rec._override.state : ''; if (ns !== cs) ed.override = ns ? { state: ns } : null; }
+  if (!Object.keys(set).length && ed.override === undefined && !ed.remove) return alert('Nothing has been changed.');
+  const all = [...J.edits]; ed.n = all.reduce((m, x) => Math.max(m, x.n || 0), 0) + 1;
+  if (e.mode === 'review') {
+    const v = src.v; S.busy = true;
+    const ok = await saveVisitFields(v, { qsEdits: [...(v.qsEdits || []), A.clone(ed)] }); S.busy = false;
+    if (ok) audit('qs-edit', { siteRef: v.siteRef, visitId: v._id, target, n: ed.n });
+  } else { S.correct.edits.push({ ...ed, staged: true }); }
+  S.ed = null; render();
+}
+// ─ Correcting an issued report ─
+function correctHTML() {
+  const c = S.correct, r = S.reports.find(x => x.id === c.reportId); if (!r) return '';
+  const J = evalReport(r, c.edits), next = r.issueNo + 1;
+  let h = `<div class="card"><div class="btns" style="margin-top:0"><button class="btn sm" data-act="correctclose">Close</button></div><div class="small">${esc(r.ref)}</div><h2 class="gt-title">Correct ${esc(r.siteName)}</h2><p class="gt-sub">Change anything that was recorded wrong. Nothing is saved until you press <b>Save and issue</b>: that makes issue ${next}, which replaces issue ${r.issueNo} (kept, marked Replaced).</p>`;
+  h += `<div class="box ${J.all.overall.cls}"><h4>${esc(J.all.overall.label)}</h4>${esc(J.all.overall.text)}</div>`;
+  h += checksTableHTML(J, 'issued', r.id) + problemsHTML(J, 'issued', r.id);
+  h += qsLogHTML([...(r.visit.qsEdits || []).map(e => ({ ...e })), ...c.edits], J, 'Changes made by QS');
+  h += `<p class="section-label" style="margin-top:12px">Notes for the client</p><textarea id="corNotes" style="min-height:120px">${esc(c.notes != null ? c.notes : r.clientNotes || '')}</textarea>`;
+  h += `<label class="l">What is being corrected (shows on the new issue) <span style="color:var(--red)">*</span></label><textarea id="corWhy">${esc(c.why != null ? c.why : [...new Set(c.edits.map(e => e.reason))].join('; '))}</textarea>`;
+  return h + `<div class="btns"><button class="btn green" data-act="correctsave" ${S.busy ? 'disabled' : ''}>Save and issue ${next}</button></div></div>`;
+}
+async function saveCorrection() {
+  const c = S.correct, r = S.reports.find(x => x.id === c.reportId); if (!r || S.busy) return;
+  const why = ($('corWhy').value || '').trim(), notes = $('corNotes').value; if (!why) return alert('Say what is being corrected.');
+  if (!c.edits.length && notes === (r.clientNotes || '')) return alert('Nothing has been changed yet.');
+  const issueNo = r.issueNo + 1, rid = `${r.visitId}_i${issueNo}`, now = new Date().toISOString();
+  const edits = [...(r.visit.qsEdits || []), ...c.edits.map(e => { const x = { ...e, issueNo }; delete x.staged; return x; })];
+  const visit = { ...r.visit, qsEdits: edits, qsNotes: notes }, J = evalReport({ ...r, visit });
+  if (!confirm(`Issue ${issueNo} of ${r.ref.replace(/-?\d+$/, '')}? It replaces issue ${r.issueNo}, which is kept and marked Replaced.`)) return;
+  S.busy = true; render();
+  const rep = clean({ ...r, id: undefined, visit, issueNo, ref: A.reportRef(r.visit, issueNo), replaces: r.id, correction: why, clientNotes: notes, overall: J.all.overall, tally: J.all.tally, issuedAt: now, issuedBy: meEmail(), issuedByName: meName() });
+  if (!(await write(setDoc(doc(db, 'aovReports', rid), rep), 'Corrected report'))) { S.busy = false; return render(); }
+  S.reports.push({ ...rep, id: rid });
+  const v = S.visits.find(x => x._id === r.visitId); if (v) await saveVisitFields(v, { reportId: rid, reportRef: rep.ref, qsEdits: edits, qsNotes: notes, overall: J.all.overall.label });
+  audit('report-corrected', { visitId: r.visitId, reportId: rid, replaces: r.id, edits: c.edits.length });
+  S.busy = false; S.correct = null; banner(`Issue ${issueNo} saved. The PDF is downloading.`, 'ok'); render(); pdfReport(S.reports.find(x => x.id === rid));
+}
 function photosHTML() { return S.photos.length ? `<div class="ph-grid">${S.photos.map(p => `<figure><img src="${p.photoBase64}" alt=""><figcaption>${esc(p.caption || '')}</figcaption></figure>`).join('')}</div>` : '<div class="small">No photos.</div>'; }
 // Everyone who saved an answer, plus whoever sent it, signs.
 function signPeople(v, results) {
@@ -348,7 +457,7 @@ async function issue(id) {
   const { ctx, plan, all } = evalVisit(v, S.results), full = !!all.overall.full && !v.limited;
   let lim = null;
   if (!full) { const reason = ($('limReason').value || '').trim(), acts = ($('limActions').value || '').trim(); if (!reason || !acts) return alert('Say why it is limited and what is still to do.'); lim = { reason, actions: acts }; }
-  if (!confirm(`Issue the ${full ? '' : 'limited '}report for ${v.siteName}? Once issued it can't be changed: a correction is a new issue that replaces it.`)) return;
+  if (!confirm(`Issue the ${full ? '' : 'limited '}report for ${v.siteName}? After it's issued, a correction makes a new issue that replaces it.`)) return;
   S.busy = true;
   const qsNotes = $('qsNotes').value, now = new Date().toISOString(), prev = S.reports.filter(r => r.visitId === id).sort((a, b) => (b.issueNo || 0) - (a.issueNo || 0))[0];
   const issueNo = prev ? prev.issueNo + 1 : 1, ref = A.reportRef(v, issueNo), rid = `${id}_i${issueNo}`;
@@ -357,7 +466,7 @@ async function issue(id) {
     visit: { ...v, qsNotes, _id: undefined }, results: S.results, site: ctx.site, rules: ctx.rules, plan, clientNotes: qsNotes, signPeople: people, testData: false });
   const ok = await write(setDoc(doc(db, 'aovReports', rid), rep), 'Issued report');
   if (!ok) { S.busy = false; return render(); }
-  S.reports.push({ id: rid, ...rep });
+  S.reports.push({ ...rep, id: rid });
   await saveVisitFields(v, { status: 'Issued', qsed: true, issuedAt: now, issuedBy: meEmail(), issuedByName: meName(), reportId: rid, reportRef: ref, qsNotes, issuedLimited: lim });
   const s = S.sites.find(x => x.siteRef === v.siteRef);
   if (s && $('resetDue') && $('resetDue').checked) await saveSiteFields(s, { lastIssuedDate: v.date, lastIssuedVisit: id, dueMonth: A.dueMonthFrom(v.date, s.intervalMonths || 12) });
@@ -368,21 +477,13 @@ async function issue(id) {
 
 // ═══ ISSUED ═══
 function issuedHTML() {
+  if (S.correct) return correctHTML();
   const list = S.reports.slice().sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
   const latestFor = vid => list.filter(r => r.visitId === vid).sort((a, b) => b.issueNo - a.issueNo)[0];
-  return `<div class="card"><p class="section-label">Issued reports</p>${list.length ? `<div class="tw"><table class="t"><tr><th>Report</th><th>Site</th><th>Visit</th><th>Result</th><th></th></tr>${list.map(r => `<tr><td><b>${esc(r.ref)}</b><div class="small">Issued ${A.shortDate(String(r.issuedAt).slice(0, 10))} by ${esc(r.issuedByName || '')}${r.replaces ? ' · replaces issue ' + (r.issueNo - 1) : ''}</div>${latestFor(r.visitId).id !== r.id ? tag('', 'Replaced') : ''}</td><td>${esc(r.siteName)}</td><td>${esc((A.VISIT_TYPES[r.visit.visitType] || {}).label)}<div class="small">${A.shortDate(r.visit.date)}</div></td><td>${tag(r.overall.cls === 'good' ? 'ok' : r.overall.cls === 'bad' ? 'bad' : 'wait', r.limited ? 'Limited' : r.overall.label)}</td><td><div class="btns" style="margin:0"><button class="btn sm" data-pdf="${esc(r.id)}"><i class="ti ti-file-download"></i> PDF</button>${latestFor(r.visitId).id === r.id ? `<button class="btn sm" data-act="revise" data-id="${esc(r.id)}">Correct it</button>` : ''}</div></td></tr>`).join('')}</table></div>` : '<div class="empty-note">Nothing issued yet.</div>'}</div>`;
+  return `<div class="card"><p class="section-label">Issued reports</p>${list.length ? `<div class="tw"><table class="t"><tr><th>Report</th><th>Site</th><th>Visit</th><th>Result</th><th></th></tr>${list.map(r => `<tr><td><b>${esc(r.ref)}</b><div class="small">Issued ${A.shortDate(String(r.issuedAt).slice(0, 10))} by ${esc(r.issuedByName || '')}${r.replaces ? ' · replaces issue ' + (r.issueNo - 1) : ''}</div>${latestFor(r.visitId).id !== r.id ? tag('', 'Replaced') : ''}</td><td>${esc(r.siteName)}</td><td>${esc((A.VISIT_TYPES[r.visit.visitType] || {}).label)}<div class="small">${A.shortDate(r.visit.date)}</div></td><td>${tag(r.overall.cls === 'good' ? 'ok' : r.overall.cls === 'bad' ? 'bad' : 'wait', r.limited ? 'Limited' : r.overall.label)}</td><td><div class="btns" style="margin:0"><button class="btn sm" data-pdf="${esc(r.id)}"><i class="ti ti-file-download"></i> PDF</button>${latestFor(r.visitId).id === r.id ? `<button class="btn sm" data-act="revise" data-id="${esc(r.id)}"><i class="ti ti-pencil"></i> Edit / correct</button>` : ''}</div></td></tr>`).join('')}</table></div>` : '<div class="empty-note">Nothing issued yet.</div>'}</div>`;
 }
-async function revise(id) {
-  const r = S.reports.find(x => x.id === id); if (!r) return;
-  const why = prompt('What is being corrected? This shows on the new issue.'); if (!why || !why.trim()) return;
-  const notes = prompt('Notes for the client (change if needed):', r.clientNotes || ''); if (notes == null) return;
-  const issueNo = r.issueNo + 1, rid = `${r.visitId}_i${issueNo}`, now = new Date().toISOString();
-  const rep = clean({ ...r, id: undefined, issueNo, ref: A.reportRef(r.visit, issueNo), replaces: r.id, correction: why.trim(), clientNotes: notes, issuedAt: now, issuedBy: meEmail(), issuedByName: meName() });
-  if (!(await write(setDoc(doc(db, 'aovReports', rid), rep), 'Corrected report'))) return;
-  S.reports.push({ id: rid, ...rep });
-  const v = S.visits.find(x => x._id === r.visitId); if (v) await saveVisitFields(v, { reportId: rid, reportRef: rep.ref });
-  audit('report-corrected', { visitId: r.visitId, reportId: rid, replaces: r.id }); render(); pdfReport(S.reports.find(x => x.id === rid));
-}
+// v2.1: "Edit / correct" opens the issued report for QS edits (was notes only).
+function revise(id) { const r = S.reports.find(x => x.id === id); if (!r) return; S.correct = { reportId: id, edits: [] }; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
 
 // ═══ RULES ═══
 function rulesHTML() {
@@ -442,13 +543,14 @@ async function newPdf(title, ref) {
   P.p = (t, o = {}) => { pdf.setFont('helvetica', o.bold ? 'bold' : 'normal'); pdf.setFontSize(o.size || 10); const ls = pdf.splitTextToSize(lat(t), o.w || 515); ls.forEach(l => { P.ens(13); pdf.text(l, o.x || 40, P.y); P.y += (o.size || 10) * 1.25; }); };
   P.kv = (k, v) => { P.ens(14); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); pdf.text(lat(k), 40, P.y); pdf.setFont('helvetica', 'normal'); const ls = pdf.splitTextToSize(lat(v || '-'), 380); ls.forEach((l, i) => { if (i) P.ens(13); pdf.text(l, 165, P.y); if (i < ls.length - 1) P.y += 12.5; }); P.y += 14; };
   P.box = (title, lines, rgb) => { pdf.setFontSize(10); const wrapped = lines.flatMap(l => pdf.splitTextToSize(lat(l), 495)); const hgt = 24 + wrapped.length * 12.5; P.ens(hgt + 6); pdf.setFillColor(...rgb); pdf.rect(40, P.y - 10, 515, hgt, 'F'); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(13); pdf.text(lat(title), 50, P.y + 6); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); wrapped.forEach((l, i) => pdf.text(l, 50, P.y + 22 + i * 12.5)); P.y += hgt + 4; };
-  P.table = (heads, rows, ws, grpRows) => {
+  P.table = (heads, rows, ws, grpRows, tight) => {
+    const LH = tight ? 9.5 : 10.5, PAD = tight ? 3.5 : 6;
     const draw = (cells, bold, grp) => {
-      pdf.setFont('helvetica', bold || grp ? 'bold' : 'normal'); pdf.setFontSize(8.5);
-      const wrapped = grp ? [pdf.splitTextToSize(lat(cells[0]), 505)] : cells.map((c, i) => pdf.splitTextToSize(lat(c), ws[i] - 6)), lines = Math.max(...wrapped.map(a => a.length)), hgt = lines * 10.5 + 6;
+      pdf.setFont('helvetica', bold || grp ? 'bold' : 'normal'); pdf.setFontSize(tight ? 8 : 8.5);
+      const wrapped = grp ? [pdf.splitTextToSize(lat(cells[0]), 505)] : cells.map((c, i) => /^[\u2713\u2717]/.test(String(c)) ? pdf.splitTextToSize(lat(String(c).slice(1).trim() || ' '), ws[i] - 18) : pdf.splitTextToSize(lat(c), ws[i] - 6)), lines = Math.max(...wrapped.map(a => a.length)), hgt = lines * LH + PAD;
       P.ens(hgt + 2);
       if (bold || grp) { pdf.setFillColor(242, 241, 238); pdf.rect(40, P.y - 9, 515, hgt, 'F'); }
-      let x = 40; wrapped.forEach((a, i) => { const isRes = !bold && !grp && heads[i] === 'Result'; if (isRes) { const t = String(cells[i]); pdf.setTextColor(...(t.startsWith('Fail') ? [165, 27, 34] : t.startsWith('Pass') ? [30, 107, 52] : [122, 79, 0])); pdf.setFont('helvetica', 'bold'); } a.forEach((l, k) => pdf.text(l, x + 3, P.y + k * 10.5)); if (isRes) { pdf.setTextColor(26, 26, 26); pdf.setFont('helvetica', 'normal'); } x += ws[i] || 0; });
+      let x = 40; wrapped.forEach((a, i) => { const mk = !bold && !grp && /^[\u2713\u2717]/.test(String(cells[i])) ? String(cells[i])[0] : ''; if (mk) { const cx = x + 4, cy = P.y - (tight ? 2.5 : 3); pdf.setLineWidth(1.3); if (mk === '\u2713') { pdf.setDrawColor(30, 107, 52); pdf.line(cx, cy, cx + 2.5, cy + 2.8); pdf.line(cx + 2.5, cy + 2.8, cx + 7, cy - 3.5); } else { pdf.setDrawColor(165, 27, 34); pdf.line(cx, cy - 3.5, cx + 6, cy + 2.5); pdf.line(cx + 6, cy - 3.5, cx, cy + 2.5); } pdf.setLineWidth(.5); a.__mk = 1; } const isRes = !bold && !grp && heads[i] === 'Result'; if (isRes) { const t = String(cells[i]); pdf.setTextColor(...(t.startsWith('Fail') ? [165, 27, 34] : t.startsWith('Pass') ? [30, 107, 52] : [122, 79, 0])); pdf.setFont('helvetica', 'bold'); } a.forEach((l, k) => pdf.text(l, x + (a.__mk ? 15 : 3), P.y + k * LH)); if (isRes) { pdf.setTextColor(26, 26, 26); pdf.setFont('helvetica', 'normal'); } x += ws[i] || 0; });
       P.y += hgt; pdf.setDrawColor(220, 220, 220); pdf.setLineWidth(.5); pdf.line(40, P.y - 9, 555, P.y - 9);
     };
     draw(heads, true); rows.forEach(r => r.__grp ? draw([r.__grp], false, true) : draw(r, false)); P.y += 4;
@@ -464,7 +566,9 @@ const RES_TXT = { pass: 'Pass', fail: 'Fail', nottested: 'Not tested', unverifie
 async function pdfReport(r) {
   if (!r) return;
   const v = r.visit, site = r.site, rules = r.rules || A.DEFAULT_RULES, ctx = { site, rules, rulesApproved: !!v.rulesApproved, setupApproved: !!v.setupApprovedAtTest, visit: v };
-  const plan = r.plan || A.buildPlan(site, v), all = A.evaluateAll(plan, r.results || {}, ctx);
+  const J = evalReport(r), all = J.all, results = J.results;   // v2.1: with QS edits
+  // reports issued before v2.1 have "Look checks" in their saved plan
+  const plan = J.plan.map(c => c.group === 'Look checks' ? { ...c, group: 'Visual checks' } : c); all.rows.forEach(x => { if (x.check.group === 'Look checks') x.check = { ...x.check, group: 'Visual checks' }; });
   const P = await newPdf((A.VISIT_TYPES[v.visitType] || {}).title || 'AOV Report', r.ref); if (!P) return;
   P.kv('Site', `${r.siteName} (${r.siteRef})`); P.kv('Address', [site.addressLine, site.postcode].filter(Boolean).join(', ')); P.kv('Visit', `${(A.VISIT_TYPES[v.visitType] || {}).label}, ${A.longDate(v.date)}`);
   P.kv('Engineers', (r.signPeople || []).map(p => p.name).join(', ')); P.kv('Report', `${r.ref}, issue ${r.issueNo}${r.replaces ? ' (replaces the earlier issue)' : ''}`);
@@ -478,34 +582,77 @@ async function pdfReport(r) {
   if (unres.length) P.box('NOT RESTORED', unres.map(x => `${x.check.sub}: ${x.latest.what || ''}. Left: ${x.latest.state || ''}. Office rung at ${x.latest.rangOffice || '-'}${x.latest.spokeTo ? ' (' + x.latest.spokeTo + ')' : ''}.${x.latest.agreed ? ' Agreed to leave unrestored with ' + (x.latest.agreedWith || '') + '.' : ''}`), [251, 233, 234]);
   if (!v.rulesApproved || !v.setupApprovedAtTest) P.p(!v.rulesApproved ? 'These checks were recorded before the test rules were approved, so no check could show as a pass.' : (v.baselineDecision ? `The site's operating sequence was approved after this visit. QS judged these results against it (set-up version ${v.baselineDecision.setupVersion}).` : 'The site\'s operating sequence was not approved when tested, so scenario results are shown as Unverified.'), { size: 9 });
   if (String(r.clientNotes || '').trim()) { P.h('Notes for the client'); String(r.clientNotes).split('\n').filter(x => x.trim()).forEach(l => P.p(l.trim(), { size: 9.5 })); }
-  // schedule by block
+  // schedule by block. v2.1: fire alarm devices are left out (the scenario schedule covers them)
   P.h('Equipment');
   const cov = A.coverage(site, plan, all.rows), rowsT = [];
   [...(site.blocks || []), { id: '__none', name: '' }].forEach(b => (site.systems || []).filter(x => b.id === '__none' ? !(site.blocks || []).some(bb => bb.id === x.blockId) : x.blockId === b.id).forEach(x => {
-    const list = A.activeAssets(site).filter(a => a.systemId === x.id && cov[a.id] && cov[a.id].total); if (!list.length) return;
+    const list = A.activeAssets(site).filter(a => a.systemId === x.id && !A.isFireAlarmDevice(a) && cov[a.id] && cov[a.id].total); if (!list.length) return;
     rowsT.push({ __grp: A.systemName(site, x.id) });
     list.forEach(a => { const c = cov[a.id]; rowsT.push([A.assetName(a), a.location || '', `${c.done}/${c.total}`, c.failed ? 'Fail' : c.pending ? 'Not done' : c.blocked ? 'Not tested' : 'Checked']); });
   }));
   P.table(['Item', 'Where', 'Checks', 'Result'], rowsT, [190, 185, 60, 80]);
-  P.p('"Checked" means every check for that item was done; see the check results below for passes.', { size: 8 });
+  const nFa = A.activeAssets(site).filter(A.isFireAlarmDevice).length;
+  P.p('"Checked" means every check for that item was done; see the check results below for passes.' + (nFa ? ` The ${nFa} fire alarm detectors and call points are in the scenario schedule below.` : ''), { size: 8 });
+  const RES = x => RES_TXT[x.ev.state] + (x.ev.why && x.ev.state !== 'fail' ? ': ' + x.ev.why : '');
+  const retestNote = x => x.origEv ? ` [First result ${RES_TXT[x.origEv.state]}${x.origEv.why ? ': ' + x.origEv.why : ''}; ${x.retests.length} retest(s)]` : '';
+  const exTable = rows => P.table(['Check', 'What was found', 'Result'], rows.map(x => [x.check.title + (x.check.sub ? ' - ' + x.check.sub : ''), detailText(x, site) + retestNote(x), RES(x)]), [150, 265, 100]);
+  const scOf = x => (site.scenarios || []).find(q => q.id === x.check.scenarioId) || {};
+  const refOrder = (a, b) => String(scOf(a).inputRef || a.check.title).localeCompare(String(scOf(b).inputRef || b.check.title), undefined, { numeric: true });
   const groups = [...new Set(plan.map(c => c.group))];
   groups.forEach(g => {
     const rows = all.rows.filter(x => x.check.group === g); if (!rows.length) return;
     P.h(g);
-    P.table(['Check', 'What was found', 'Result'], rows.map(x => [x.check.title + (x.check.sub ? ' - ' + x.check.sub : ''), detailText(x, site) + (x.origEv ? ` [First result ${RES_TXT[x.origEv.state]}${x.origEv.why ? ': ' + x.origEv.why : ''}; ${x.retests.length} retest(s)]` : ''), RES_TXT[x.ev.state] + (x.ev.why && x.ev.state !== 'fail' ? ': ' + x.ev.why : '')]), [150, 265, 100]);
+    // v2.1 (Rob): visual checks and scenarios say what passed in one line and list only the rest
+    if (g === 'Visual checks') {
+      const bad = rows.filter(x => x.ev.state !== 'pass'), looks = rows.filter(x => x.check.kind === 'look').length;
+      if (!bad.length) P.p(`All ${rows.length} visual checks passed.`); else { P.p(`${rows.length - bad.length} of ${rows.length} visual checks passed. The others:`); exTable(bad); }
+      return;
+    }
+    if (g === 'Scenarios') {
+      const plain = rows.filter(x => x.check.kind !== 'scenario' || !A.isGroupScenario(scOf(x))), grp = rows.filter(x => x.check.kind === 'scenario' && A.isGroupScenario(scOf(x)));
+      const pl = plain.filter(x => x.check.kind === 'scenario');
+      if (pl.length) {
+        const bad = pl.filter(x => x.ev.state !== 'pass').sort(refOrder), opens = new Set(pl.flatMap(x => Object.entries(scOf(x).expected || {}).filter(([, e]) => e === 'open').map(([id]) => id))).size;
+        if (!bad.length) P.p(`${pl.length > 1 ? `All ${pl.length} scenarios passed` : `${pl[0].check.title} passed`}: ${opens ? `all ${opens} vent${opens > 1 ? 's' : ''} opened fully` : 'everything worked as it should'}. Timing, panel and reset OK.`);
+        else { P.p(pl.length - bad.length ? `${pl.length - bad.length} of ${pl.length} scenarios passed (everything opened fully, timing, panel and reset OK). The others, in ref order:` : `${pl.length > 1 ? 'None of the ' + pl.length + ' scenarios' : pl[0].check.title + ' did not'} pass${pl.length > 1 ? 'ed' : ''}:`); exTable(bad); }
+      }
+      plain.filter(x => x.check.kind !== 'scenario').forEach(x => exTable([x]));
+      grp.forEach(x => groupSchedule(P, x, site, scOf(x), RES(x)));
+      return;
+    }
+    exTable(rows);
   });
   // batteries
   const sup = (site.supplies || []).filter(p => !p.retired && plan.some(c => c.supplyId === p.id || (c.supplyIds || []).includes(p.id)));
   if (sup.length) { P.h('Batteries'); P.table(['Supply', 'Fitted', 'Needed', 'Runtime as fitted', 'Replace by'], sup.map(p => { const c = A.batteryCalc(p, rules), a = A.batteryAge(p, rules); return [p.name || '', c.bankAh != null ? `${A.fmt(c.bankAh, 1)} Ah${c.bankV ? ' / ' + A.fmt(c.bankV, 0) + ' V' : ''}` : '-', c.missing.length ? 'Not worked out: ' + c.missing.join(', ') : `${A.fmt(c.needAh, 1)} Ah (${c.ok ? 'OK' : 'too small'})`, c.missing.length ? '-' : `about ${A.fmt(c.runtimeH, 0)} h`, a.replaceBy ? A.shortDate(a.replaceBy) + (a.fromMaker ? '' : ' (our standard figure)') : 'Date fitted not known']; }), [120, 90, 130, 85, 90]);
     P.p(`Battery needed = (standby current x ${rules.battery.standbyH} h + fire-mode current x fire time) x ${rules.battery.factor}. Batteries in series add volts, not Ah.`, { size: 8 }); }
-  const defs = Object.values(r.results || {}).filter(x => x.kind === 'defect' && !x.removed);
-  P.h('Problems found'); if (!defs.length) P.p('None recorded.'); else P.table(['Severity', 'Where', 'What is wrong', 'What needs doing'], defs.map(d => [d.severity || '', d.where || '', d.text || '', (fixedNote(d, all.rows) ? fixedNote(d, all.rows) + '. ' : '') + (d.rec || '')]), [70, 120, 185, 140]);
+  // v2.1: one line per problem, from the latest result only
+  const defs = J.defects;
+  P.h('Problems found'); if (!defs.length) P.p('None recorded.'); else P.table(['Severity', 'Where', 'What is wrong', 'What needs doing'], defs.map(d => [d.severity || '', d.where || '', d.text || '', d.rec || '']), [70, 120, 185, 140]);
   P.h('Statement'); P.p(rules.reportWording || A.DEFAULT_RULES.reportWording, { size: 9.5 });
   // sign-off: everyone who recorded answers, then QS
   P.ens(60); P.h('Sign-off');
   for (const p of (r.signPeople || [])) sign(P, p.email, `${p.name}${(S.staff[p.email] || {}).position ? ', ' + S.staff[p.email].position : ''}${p.n ? ' (' + p.n + ' answers)' : ''}`, 'Tested by');
   sign(P, r.issuedBy, `${r.issuedByName}${(S.staff[String(r.issuedBy).toLowerCase()] || {}).position ? ', ' + S.staff[String(r.issuedBy).toLowerCase()].position : ''}, on ${A.longDate(String(r.issuedAt).slice(0, 10))}`, 'Report issued by');
   finishPdf(P, `${r.ref} ${r.siteName}.pdf`.replace(/[\\/:*?"<>|]/g, '-'), r.testData);
+}
+// v2.1 (Rob, 16 Dec): a tick-list scenario prints as a schedule, one row per device,
+// like the tick boxes on the isolator certificates.
+function groupSchedule(P, x, site, s, resTxt) {
+  const r = x.latest || {}, t = r.triggers || {}, notes = r.triggerNotes || {}, ids = A.triggerIdsOf(s);
+  const opens = Object.entries(s.expected || {}).filter(([, e]) => e === 'open').length;
+  P.p(`${s.name || x.check.title}: any one of these ${ids.length} devices should open ${opens ? 'all ' + opens + ' vents' : 'the system'}. Result: ${resTxt}.`, { bold: true, size: 9.5 });
+  if (x.latest) {
+    const yn = v => v === 'yes' ? 'yes' : v === 'no' ? 'NO' : '-', t2 = site.timings || {};
+    const outs = Object.entries(s.expected || {}).map(([id, e]) => { const a = (site.assets || []).find(q => q.id === id), o = (r.outputs || {})[id] || {}; return { a, e, o, ok: e === 'open' ? o.state === 'opened' : o.state === 'stayed' }; }).filter(q => q.a);
+    const badO = outs.filter(q => !q.ok);
+    const timingOk = ['within90', 'panelFire', 'reset'].concat(r.within60 ? ['within60'] : []).concat(r.indications ? ['indications'] : []).every(k => r[k] === 'yes');
+    P.p([A.METHODS[r.method] || '', badO.length ? 'Did not do what it should: ' + badO.map(q => `${A.assetName(q.a)} (${({ opened: 'opened', partly: 'opened part way', stayed: 'stayed shut' }[q.o.state] || 'not recorded')}${q.o.note ? ', ' + q.o.note : ''})`).join(', ') : `All ${outs.length} vents did what they should`,
+      timingOk ? 'Timing, panel and reset OK' : `System fully working within ${t2.systemS ?? 90} s: ${yn(r.within90)}. ${r.within60 ? `Vents fully open within ${t2.openS ?? 60} s: ${yn(r.within60)}. ` : ''}Panel showed fire: ${yn(r.panelFire)}. ${r.indications ? `${(s.indications || 'Other outputs').trim()}: ${yn(r.indications)}. ` : ''}Reset: ${yn(r.reset)}${r.resetNote ? ' (' + r.resetNote + ')' : ''}`].filter(Boolean).join('. ') + '.', { size: 8.5 });
+  } else P.p('Not done.', { size: 8.5 });
+  const rows = ids.map(id => (site.assets || []).find(a => a.id === id) || { id, ref: '?' }).sort((a, b) => String(a.ref || '').localeCompare(String(b.ref || ''), undefined, { numeric: true }))
+    .map(a => { const st = t[a.id]; return [a.ref || '', A.typeLabel ? A.typeLabel(a.type) : '', a.location || '', st ? '\u2713' : 'Not tested', st === 'ok' ? '\u2713' : st === 'bad' ? '\u2717 ' + (notes[a.id] || 'did not work') : '-']; });
+  P.table(['No.', 'Device', 'Where', 'Set off', 'Opened all'], rows, [35, 150, 165, 50, 115], null, true);
 }
 function sign(P, email, line, label) {
   P.ens(70); P.p(label, { bold: true, size: 9 });
@@ -528,7 +675,7 @@ function detailCore(x, site, r, c) {
     case 'scenario': { const s = (site.scenarios || []).find(q => q.id === c.scenarioId) || {};
       if (A.isGroupScenario(s)) { const t = r.triggers || {}, ids = A.triggerIdsOf(s), nm = id => { const a = (site.assets || []).find(q => q.id === id); return a ? A.assetName(a) : '?'; };
         const ok = ids.filter(id => t[id] === 'ok').length, bad = ids.filter(id => t[id] === 'bad'), un = ids.filter(id => !t[id]);
-        r = { ...r, _devices: `Devices: ${ok} of ${ids.length} worked${bad.length ? '; DID NOT WORK: ' + bad.map(id => nm(id) + ((r.triggerNotes || {})[id] ? ' (' + r.triggerNotes[id] + ')' : '')).join(', ') : ''}${un.length ? '; not tested: ' + un.map(nm).join(', ') : ''}` }; } const outs = Object.entries(s.expected || {}).map(([id, e]) => { const a = (site.assets || []).find(q => q.id === id); const o = (r.outputs || {})[id] || {}; return a ? `${A.assetName(a)} should ${e === 'open' ? 'open' : 'stay shut'}: ${({ opened: 'opened fully', partly: 'opened part way', stayed: 'stayed shut' }[o.state] || '-')}${o.note ? ' (' + o.note + ')' : ''}` : ''; }).filter(Boolean); return [A.isGroupScenario(s) ? `Trigger: any of ${A.triggerIdsOf(s).length} devices` : `Trigger ${s.inputType || ''} ${s.inputRef || ''} ${s.inputLocation || ''}`.trim(), A.METHODS[r.method] || '', r._devices || '', ...outs, `Within ${(site.timings || {}).systemS ?? 90} s: ${yn(r.within90)}`, r.within60 ? `Openings within ${(site.timings || {}).openS ?? 60} s: ${yn(r.within60)}` : '', `Panel showed fire: ${yn(r.panelFire)}`, r.indications ? `Other outputs: ${yn(r.indications)}` : '', (r.unexpected || []).length ? 'Also opened: ' + r.unexpected.join(', ') : '', `Reset: ${yn(r.reset)}${r.resetNote ? ' (' + r.resetNote + ')' : ''}`].filter(Boolean).join('. '); }
+        r = { ...r, _devices: `Devices: ${ok} of ${ids.length} worked${bad.length ? '; DID NOT WORK: ' + bad.map(id => nm(id) + ((r.triggerNotes || {})[id] ? ' (' + r.triggerNotes[id] + ')' : '')).join(', ') : ''}${un.length ? '; not tested: ' + un.map(nm).join(', ') : ''}` }; } const outs = Object.entries(s.expected || {}).map(([id, e]) => { const a = (site.assets || []).find(q => q.id === id); const o = (r.outputs || {})[id] || {}; return a ? `${A.assetName(a)} should ${e === 'open' ? 'open' : 'stay shut'}: ${({ opened: 'opened fully', partly: 'opened part way', stayed: 'stayed shut' }[o.state] || '-')}${o.note ? ' (' + o.note + ')' : ''}` : ''; }).filter(Boolean); return [A.isGroupScenario(s) ? `Trigger: any of ${A.triggerIdsOf(s).length} devices` : `Trigger ${s.inputType || ''} ${s.inputRef || ''} ${s.inputLocation || ''}`.trim(), A.METHODS[r.method] || '', r._devices || '', ...outs, `System fully working within ${(site.timings || {}).systemS ?? 90} s: ${yn(r.within90)}`, r.within60 ? `Vents and doors fully open within ${(site.timings || {}).openS ?? 60} s: ${yn(r.within60)}` : '', `Panel showed fire: ${yn(r.panelFire)}`, r.indications ? `${(s.indications || 'Other outputs').trim()}: ${yn(r.indications)}` : '', (r.unexpected || []).length ? 'Also opened: ' + r.unexpected.join(', ') : '', `Reset: ${yn(r.reset)}${r.resetNote ? ' (' + r.resetNote + ')' : ''}`].filter(Boolean).join('. '); }
     case 'power': return (c.supplyIds || []).map(pid => { const p = (site.supplies || []).find(x => x.id === pid) || {}, q = (r.sup || {})[pid] || {}; if (q.cant) return `${p.name || 'Supply'}: not tested (${q.cantWhy || ''})`; const bad = Object.entries(A.POWER_Q).filter(([k]) => q[k] === 'no').map(([, t]) => t); return `${p.name || 'Supply'}: ${bad.length ? 'NOT OK: ' + bad.join('; ') : 'all checks OK'}. Readings: ${(q.readings || []).map((x, i) => `B${i + 1} ${x && x.v != null && x.v !== '' ? x.v + ' V' : '-'}`).join(', ')}${q.method ? ' (' + q.method + ')' : ''}`; }).join(' | ');
     case 'currents': return `Standby ${r.standbyA ?? '-'} A, fire mode ${r.fireA ?? '-'} A`;
     case 'calc': { const cc = r.calc; return cc && !(cc.missing || []).length ? `Needs ${A.fmt(cc.needAh, 1)} Ah, fitted ${A.fmt(cc.bankAh, 1)} Ah` : 'Calculation not complete'; }
@@ -543,11 +690,12 @@ function detailCore(x, site, r, c) {
 }
 
 // ═══ Events ═══
+document.addEventListener('input', e => { if (S.correct && e.target.id === 'corNotes') S.correct.notes = e.target.value; if (S.correct && e.target.id === 'corWhy') S.correct.why = e.target.value; });
 document.addEventListener('input', e => { if (e.target.id === 'siteQ') { S.q = e.target.value; render(); const r = $('siteQ'); r.focus(); r.setSelectionRange(r.value.length, r.value.length); } });
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-tab],[data-filter],[data-open],[data-close],[data-review],[data-closereview],[data-pdf],[data-act]'); if (!t || t.disabled) return;
   const d = t.dataset;
-  if (d.tab) { S.tab = d.tab; S.review = null; return render(); }
+  if (d.tab) { if (S.correct && S.correct.edits.length && !confirm('Leave without saving the correction? The changes will be lost.')) return; S.tab = d.tab; S.review = null; S.correct = null; S.ed = null; return render(); }
   if (d.filter) { S.filter = d.filter; return render(); }
   if (d.open) { S.sel = d.open; render(); const p = $('sitePanel'); if (p) p.scrollIntoView({ behavior: 'smooth' }); return; }
   if (d.close) { S.sel = null; return render(); }
@@ -571,17 +719,23 @@ document.addEventListener('click', async e => {
     case 'photos': { const box = $('revPhotos'); box.textContent = 'Loading…'; try { const s = await getDocs(query(collection(db, 'aovPhotos'), where('visitId', '==', d.id))); S.photos = s.docs.map(x => x.data()).sort((a, b) => a.n - b.n); box.innerHTML = photosHTML(); } catch (er) { box.textContent = 'Photos did not load.'; } return; }
     case 'issue': return issue(d.id);
     case 'revise': return revise(d.id);
+    case 'qsedit': S.ed = { mode: d.mode, id: d.id, key: d.key }; return render();
+    case 'qsdefect': S.ed = { mode: d.mode, id: d.id, key: d.key, defect: true }; return render();
+    case 'qssave': return saveQsEdit();
+    case 'qscancel': S.ed = null; return render();
+    case 'correctsave': return saveCorrection();
+    case 'correctclose': if (S.correct.edits.length && !confirm('Close without saving? The changes you have made here will be lost.')) return; S.correct = null; return render();
     case 'newrules': return newRules();
     case 'savedraft': { const r = S.rules.find(x => x.id === d.id); readDraft(r); if (await write(setDoc(doc(db, 'aovRules', r.id), clean({ rules: r.rules, checked: r.checked }), { merge: true }), 'Rules draft')) banner('Draft saved.', 'ok'); return; }
     case 'approverules': return approveRules(d.id);
   }
 });
 
-// v2.0 (16 Dec 2026)
+// v2.1 (16 Dec 2026)
 const NEWS_ALL = [
-  'A finished visit with failed checks can now go out as a <b>full report</b>. The certificate reads <b>Unsatisfactory</b> and lists the fails as defects, so the repairs can be quoted. <b>Satisfactory</b> when everything passed.',
-  'A <b>limited report</b> is now only for a visit that wasn\'t finished.',
-  'Scenarios can have a list of devices that all do the same thing (for example every detector and call point opens every window). The report shows which ones were tested.'
+  '<b>Edit anything on a visit</b>: answers, readings, results and problems. Press <b>Edit</b> on a line while reviewing, or <b>Edit / correct</b> on an issued report. Every change needs a reason and is logged in the app. The engineer\'s own answer is kept.',
+  'Correcting an issued report makes a <b>new issue</b> that replaces the old one. The old issue is kept, marked Replaced.',
+  'The report PDF is <b>shorter</b>: one line per problem, visual checks and scenarios say what passed in one line and list only the rest, and a tick-list scenario prints as a schedule with a tick per device.',
 ];
 const NEWS = { engineer: [], office: [], management: NEWS_ALL };
 const HELP = [
@@ -590,7 +744,9 @@ const HELP = [
   { tab: 'To review', q: 'A battery reading (or a note) was left blank on a failed check', a: '<p>Return the visit to the engineers and tick that step. They fill in the blank on the same screen, without a retest. What was already answered can\'t change, and the report says it was filled in later.</p>' },
   { tab: 'Sites', q: 'Why is there no due date?', a: '<p>The due date is set when the first report is issued: the visit date plus the interval (6 or 12 months). After that, changing the interval moves it.</p>' },
   { tab: 'To review', q: 'How do I send it back?', a: '<p>Open <b>Return to the engineers</b>, say what needs doing, and tick the steps they should look at again.</p>' },
-  { tab: 'Issued', q: 'I need to correct an issued report', a: '<p>Use <b>Correct it</b>. That makes a new issue that replaces the old one. The old one is kept.</p>' },
+  { tab: 'Issued', q: 'I need to correct an issued report', a: '<p>Press <b>Edit / correct</b>. Change what was recorded wrong (each change needs a reason), then <b>Save and issue</b>. That makes a new issue that replaces the old one. The old one is kept, marked Replaced.</p>' },
+  { tab: 'To review', q: 'An engineer recorded something wrong. Can I change it?', a: '<p>Yes. Press <b>Edit</b> on the line, change it and say why. You can also set the result by hand, change or take off a problem, or add one. The engineer\'s own answer is kept, and every change is listed under <b>Changes made by QS</b>. The client sees only the corrected report.</p>' },
+  { tab: 'To review', q: 'Why is a problem missing from the list?', a: '<p>The report lists each problem once, from the latest result. If a check failed and then passed on a retest, its problem is left off.</p>' },
   { tab: 'Rules', q: 'Why does everything say Unverified?', a: '<p>Until an Approver approves a version of the test rules, nothing can count as a pass.</p>' },
   { q: 'Why can\'t I issue? It says someone needs a signature', a: '<p>Everyone who recorded answers, and you, need a saved signature. Add them in Management, Staff.</p>' }
 ];

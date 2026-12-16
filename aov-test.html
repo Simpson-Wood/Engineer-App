@@ -151,7 +151,7 @@ import * as SWS from './sw-shared.js';
 import * as A from './aov-shared.js';
 const { esc } = A;
 
-const VERSION = "v2.0";
+const VERSION = "v2.1";
 document.getElementById('versionLabel').textContent = VERSION;
 console.log('AOV testing', VERSION, 'shared', A.AOV_SHARED_VERSION);
 
@@ -733,7 +733,7 @@ function screens() {
   // v2.0 (Rob, 16 Dec): look checks one area (system + floor) per screen, with All OK.
   const areas = new Map();
   p.filter(c => c.kind === 'look').forEach(c => { const a = A.activeAssets(S.site).find(x => x.id === c.assetId) || {}; const k = A.areaKey(a); if (!areas.has(k)) areas.set(k, { a, checks: [] }); areas.get(k).checks.push(c); });
-  [...areas.entries()].forEach(([k, g]) => out.push({ key: 'area_' + k.replace(/[^a-z0-9]+/gi, '_'), title: 'Look checks: ' + A.areaLabel(g.a).replace(/^Floor: /, ''), sub: `${A.systemName(S.site, g.a.systemId)} · ${g.checks.length} item${g.checks.length > 1 ? 's' : ''}`, checks: g.checks, html: () => areaHTML(g.checks) }));
+  [...areas.entries()].forEach(([k, g]) => out.push({ key: 'area_' + k.replace(/[^a-z0-9]+/gi, '_'), title: 'Visual checks: ' + A.areaLabel(g.a).replace(/^Floor: /, ''), sub: `${A.systemName(S.site, g.a.systemId)} · ${g.checks.length} item${g.checks.length > 1 ? 's' : ''}`, checks: g.checks, html: () => areaHTML(g.checks) }));
   p.filter(c => c.kind === 'inlets').forEach(c => out.push({ key: c.key, title: c.title, sub: c.sub, check: c, html: () => checkHTML(c) }));
   // v2.0: each scenario on one screen (set it off, what each item did, timing and reset)
   p.filter(c => c.kind === 'scenario').forEach(c => {
@@ -1268,14 +1268,9 @@ window.addEventListener('beforeunload', () => { flushAll(); flushSite(); });
 
 // ═══ WHAT'S NEW + HELP ═══
 // v2.0 (16 Dec 2026)
-const NEWS_ENG = [
-  'Each scenario is now on <b>one screen</b>, with <b>All did what they should</b> and <b>All yes</b> buttons. They ask before they fill anything in.',
-  'Look checks are <b>one floor per screen</b>, with an <b>All OK</b> button.',
-  'Where lots of detectors or call points do exactly the same thing, it\'s one scenario: tick each device off as you set it off.',
-  'Missed something on a failed check, like a battery reading? Fill it in under <b>Left blank: add it now</b>. No retest needed.',
-  'A draft visit started by mistake can be <b>deleted</b> by whoever started it.'
-];
-const NEWS_OFFICE = NEWS_ENG.concat(['<b>Import from a spreadsheet</b> (Equipment tab) adds a site\'s equipment in one go. There\'s a blank template to download.']);
+// v2.1 (16 Dec 2026)
+const NEWS_ENG = ['"Look checks" are now called <b>Visual checks</b>, the same as on the report.'];
+const NEWS_OFFICE = NEWS_ENG.concat(['QS can now correct answers on a visit, with a reason, without sending it back. Your own answers are kept as you entered them.']);
 const NEWS = { engineer: NEWS_ENG, office: NEWS_OFFICE, management: NEWS_OFFICE };
 const HELP = [
   { tab: 'Sites', q: 'How do I start?', a: '<p>Pick the site (or add it). Then <b>Equipment and scenarios</b> to list what\'s there, and <b>Start a visit</b> to test.</p>' },
@@ -1290,7 +1285,7 @@ const HELP = [
   { tab: 'Visit', q: 'The scenario has a list of devices', a: '<p>Do the full check once (the windows, timing and reset). Then set each device off in turn and tap <b>Worked</b>. Any you don\'t get to stay as not tested and show on the report.</p>' },
   { tab: 'Visit', q: 'I left a battery reading blank and it failed', a: '<p>Open that screen. Under <b>Left blank: add it now</b>, type it in. If the visit has gone to QS, they have to return it first.</p>' },
   { tab: 'Equipment', q: 'Something has been removed or replaced', a: '<p>Use <b>It has gone (retire)</b> or <b>It was replaced</b>. Don\'t delete it: old reports still need it.</p>' },
-  { tab: 'Visit', q: 'How do I move through the visit?', a: '<p>One check, or one floor of look checks, per screen. <b>Next</b> and <b>Back</b> save as you go. <b>Save</b> keeps your place: you can stop and carry on another day. <b>Schedule</b> shows what\'s left.</p>' },
+  { tab: 'Visit', q: 'How do I move through the visit?', a: '<p>One check, or one floor of visual checks, per screen. <b>Next</b> and <b>Back</b> save as you go. <b>Save</b> keeps your place: you can stop and carry on another day. <b>Schedule</b> shows what\'s left.</p>' },
   { tab: 'Visit', q: 'I pressed the wrong answer and it failed', a: '<p>You can change it until you leave the screen. After that a failed result stays on the record. Once it\'s put right, use <b>Record a retest</b>.</p>' },
   { tab: 'Visit', q: 'I can\'t put it back to normal', a: '<p>Tap <b>Can\'t restore</b>. Ring the office, then record what\'s wrong, how it\'s left, the time you rang and who agreed.</p>' },
   { tab: 'Visit', q: 'Why does it say Unverified?', a: '<p>Your answer is saved, but there\'s nothing approved to check it against yet (the site\'s scenarios or the test rules). QS decides.</p>' },

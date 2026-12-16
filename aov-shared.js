@@ -13,7 +13,11 @@
 //  equipment and scenarios (its "set-up") are approved. Until then results
 //  are kept as "Unverified": the evidence is saved, QS decides.
 // ═══════════════════════════════════════════════════════════════════════════
-export const AOV_SHARED_VERSION = '2.0';
+export const AOV_SHARED_VERSION = '2.1';
+// v2.1 (16 Dec 2026, Rob): QS / Manager / Director can edit anything on a visit
+// (answers, readings, results, problems) with a reason. The edits are kept on
+// the visit (qsEdits) and laid over the engineer's answers, which are never
+// changed. "Look checks" are called "Visual checks".
 // v2.0 (16 Dec 2026, Rob): several devices in one scenario (a tick list),
 // fire alarm devices checked by ticking them off (no look screen of their own),
 // every battery needs a reading, blanks on a failed check can be filled in
@@ -194,7 +198,7 @@ export function buildPlan(site, visit) {
     out.push({ key: 'bldg_change', kind: 'bldg', group: 'Before testing', title: 'Building changes' });
   }
   // B: look only, one asset at a time
-  activeAssets(site).filter(inScopeA).filter(a => !isFireAlarmDevice(a)).forEach(a => out.push({ key: 'look_' + a.id, kind: 'look', group: 'Look checks', title: assetName(a), sub: [systemName(site, a.systemId), a.location].filter(Boolean).join(' · '), assetId: a.id, systemId: a.systemId }));
+  activeAssets(site).filter(inScopeA).filter(a => !isFireAlarmDevice(a)).forEach(a => out.push({ key: 'look_' + a.id, kind: 'look', group: 'Visual checks', title: assetName(a), sub: [systemName(site, a.systemId), a.location].filter(Boolean).join(' · '), assetId: a.id, systemId: a.systemId }));
   // C: one scenario at a time
   scenarios.forEach(s => out.push({ key: 'sc_' + s.id, kind: 'scenario', group: 'Scenarios', title: s.name || 'Scenario', sub: systemName(site, s.systemId), scenarioId: s.id, systemId: s.systemId }));
   (site.systems || []).filter(s => sys.includes(s.id) && s.comfortVent && !partial).forEach(s => out.push({ key: 'comfort_' + s.id, kind: 'comfort', group: 'Scenarios', title: 'Fire signal overrides comfort ventilation', sub: systemName(site, s.id), systemId: s.id }));
@@ -208,7 +212,7 @@ export function buildPlan(site, visit) {
   if (type === 'takeover' || type === 'commissioning') {
     supplies.forEach(p => out.push({ key: 'cur_' + p.id, kind: 'currents', group: 'Power and faults', title: 'Measured currents: ' + (p.name || 'supply'), supplyId: p.id }));
     supplies.forEach(p => out.push({ key: 'calc_' + p.id, kind: 'calc', group: 'Power and faults', title: 'Battery suitability: ' + (p.name || 'supply'), supplyId: p.id }));
-    sys.forEach(id => out.push({ key: 'inl_' + id, kind: 'inlets', group: 'Look checks', title: 'Inlets and vent area', sub: systemName(site, id), systemId: id }));
+    sys.forEach(id => out.push({ key: 'inl_' + id, kind: 'inlets', group: 'Visual checks', title: 'Inlets and vent area', sub: systemName(site, id), systemId: id }));
   }
   if (type === 'afterFire') out.push({ key: 'fire_links', kind: 'links', group: 'Power and faults', title: 'Circuits linked to the AOV system' });
   // E: restoration, each system
@@ -295,6 +299,8 @@ function hasOpenings(s) { return Object.values(s.expected || {}).some(v => v ===
 export function evaluate(check, r, ctx) {
   const site = ctx.site;
   if (!r) return { state: 'pending', why: '' };
+  // v2.1: a result set by QS (with the reason) stands as it is
+  if (r._override && r._override.state) return { state: r._override.state, why: 'Changed by QS: ' + (r._override.reason || '') };
   if (r.cant) return String(r.cantWhy || '').trim() ? { state: 'nottested', why: r.cantWhy } : { state: 'incomplete', why: 'Reason missing' };
   const miss = missingInResult(check, r, site);
   if (miss.length) return { state: 'incomplete', why: miss[0], missing: miss };
@@ -382,6 +388,81 @@ export function resultsFor(key, results) {
   const raw = results[key] || null, orig = raw ? applyAdditions(raw, key, results) : null;
   const rts = Object.values(results).filter(x => x && x.retestOf === key).sort((a, b) => (a.n || 0) - (b.n || 0)).map(x => applyAdditions(x, `${key}__rt${x.n}`, results));
   return { orig, retests: rts, latest: rts.length ? rts[rts.length - 1] : orig };
+}
+// ── QS edits (v2.1, Rob 16 Dec 2026) ──────────────────────────────────────
+// Each edit: { n, target (result key), set: { path: value }, old: { path: value },
+// labels: { path: label }, override: { state, reason } | null, remove: bool,
+// reason, by, byName, at }. Laid over the results in order; the engineer's
+// own records are never changed.
+export function applyQsEdits(results, edits) {
+  const list = (edits || []).filter(e => e && e.target);
+  if (!list.length) return results || {};
+  const out = { ...(results || {}) };
+  list.slice().sort((a, b) => (a.n || 0) - (b.n || 0)).forEach(e => {
+    const rec = clone(out[e.target] || { key: e.target, _qsAdded: true });
+    Object.entries(e.set || {}).forEach(([path, val]) => setPath(rec, path, val));
+    if (e.set && 'text' in e.set) rec._qsText = true;
+    if (e.override !== undefined) { if (e.override && e.override.state) rec._override = { state: e.override.state, reason: e.reason || '' }; else delete rec._override; }
+    if (e.remove) rec.removed = true;
+    rec._qs = (rec._qs || []).concat([{ n: e.n, reason: e.reason, byName: e.byName, at: e.at }]);
+    out[e.target] = rec;
+  });
+  return out;
+}
+// Every field QS can change on a result, with a label and the kind of box.
+// input: 'text' | 'select' (options [[value, label]]).
+const YN = [['yes', 'Yes'], ['no', 'No'], ['', '(blank)']], OKB = [['ok', 'OK'], ['bad', 'Not OK'], ['', '(blank)']];
+export function editSlots(check, r, site) {
+  r = r || {}; const out = [], T = (path, label) => out.push({ path, label, input: 'text' }), S = (path, label, options) => out.push({ path, label, input: 'select', options });
+  const aName = id => { const a = (site.assets || []).find(x => x.id === id); return a ? assetName(a) : 'Item'; };
+  switch (check.kind) {
+    case 'pre': S('answer', check.title, YN); T('note', 'Note'); break;
+    case 'look': { const a = (site.assets || []).find(x => x.id === check.assetId) || {}, items = [...new Set([...((ASSET_TYPES[a.type] || {}).look || ['condition']), ...Object.keys(r.items || {})])];
+      items.forEach(k => { S(`items.${k}`, LOOK_ITEMS[k] || k, OKB); T(`notes.${k}`, `${LOOK_ITEMS[k] || k}: what is wrong`); }); break; }
+    case 'scenario': { const s = (site.scenarios || []).find(x => x.id === check.scenarioId) || {};
+      S('method', 'How it was set off', Object.entries(METHODS).concat([['', '(blank)']])); if (!isGroupScenario(s)) T('inputUsed', 'Device actually used');
+      triggerIdsOf(s).forEach(id => { S(`triggers.${id}`, `${aName(id)}: set off`, [['ok', 'Worked'], ['bad', 'Didn\'t work'], ['', 'Not tested']]); T(`triggerNotes.${id}`, `${aName(id)}: what happened`); });
+      Object.entries(s.expected || {}).forEach(([id, e]) => { S(`outputs.${id}.state`, `${aName(id)} (should ${e === 'open' ? 'open' : 'stay shut'})`, (e === 'open' ? [['opened', 'Opened fully'], ['partly', 'Only part way'], ['stayed', 'Did not open']] : [['stayed', 'Stayed shut'], ['opened', 'Opened']]).concat([['', '(blank)']])); T(`outputs.${id}.note`, `${aName(id)}: note`); });
+      const t = site.timings || {};
+      S('within90', `System working within ${t.systemS ?? 90} s`, YN); if (Object.values(s.expected || {}).includes('open')) S('within60', `Vents and doors open within ${t.openS ?? 60} s`, YN);
+      S('panelFire', 'Panel showed fire', YN); if ((s.indications || '').trim()) S('indications', s.indications, YN); S('reset', 'Reset OK', YN); T('resetNote', 'What did not reset'); break; }
+    case 'power': (check.supplyIds || []).forEach(pid => { const p = (site.supplies || []).find(x => x.id === pid) || {}, nm = p.name || 'Supply', b = `sup.${pid}`;
+      Object.entries(POWER_Q).forEach(([k, q]) => S(`${b}.${k}`, `${nm}: ${q}`, YN));
+      const nB = Math.max(1, Number((p.batteries || {}).count) || 1, ((((r.sup || {})[pid] || {}).readings) || []).length);
+      for (let i = 0; i < nB; i++) T(`${b}.readings.${i}.v`, `${nm}: battery ${i + 1} reading (volts)`);
+      T(`${b}.method`, `${nm}: how it was measured`); });
+      T('instrument', 'Test instrument'); break;
+    case 'restore': S('restored', 'Back to normal', YN); T('what', 'What isn\'t restored'); T('state', 'How it was left'); T('spokeTo', 'Who was spoken to'); break;
+    case 'inlets': S('countMatches', 'Match the design', YN); T('note', 'What is different'); T('designArea', 'Design free area (m2)'); T('measuredArea', 'Measured free area (m2)'); break;
+    case 'docs': DOCS.forEach(([k, t]) => S(`items.${k}`, t, [['yes', 'Seen'], ['no', 'Not available'], ['', '(blank)']])); break;
+    case 'bldg': case 'comfort': case 'links': S('answer', check.title, YN); T('note', 'Note'); break;
+    case 'currents': T('standbyA', 'Standby current (A)'); T('fireA', 'Fire-mode current (A)'); break;
+    case 'change': T('what', 'What was changed'); T('oldEq', 'Old equipment'); T('newEq', 'New equipment'); break;
+  }
+  if (r.cant) T('cantWhy', 'Why it could not be done');
+  return out;
+}
+export const getAt = (o, path) => getPath(o, path);
+// Key of the record that holds a check's latest answer (the last retest, or the first answer).
+export const latestKeyOf = row => row.retests && row.retests.length ? `${row.check.key}__rt${row.retests[row.retests.length - 1].n}` : row.check.key;
+// v2.1 (Rob, 16 Dec 2026): the problems that go on the report. One per problem,
+// from the latest result only: a problem raised by a check is listed only while
+// that check still fails on its latest result, and only once per check. An
+// automatic problem takes its wording from the latest result, unless QS edited it.
+export function reportDefects(results, rows) {
+  const all = Object.entries(results || {}).filter(([, d]) => d && d.kind === 'defect' && !d.removed).map(([k, d]) => ({ ...d, _key: k }));
+  const out = [], seen = new Set();
+  all.filter(d => !d.forKey).forEach(d => out.push(d));
+  const byCheck = {};
+  all.filter(d => d.forKey).forEach(d => (byCheck[d.forKey] = byCheck[d.forKey] || []).push(d));
+  rows.forEach(row => {
+    const list = byCheck[row.check.key]; if (!list || seen.has(row.check.key)) return; seen.add(row.check.key);
+    if (row.ev.state !== 'fail') return;
+    const lk = latestKeyOf(row), d = list.find(x => x._key === 'def_' + lk) || list.slice().sort((a, b) => String(a._key).localeCompare(String(b._key), undefined, { numeric: true })).pop();
+    const qsText = (d._qs || []).length && d._qsText;
+    out.push({ ...d, text: d.auto && !qsText && row.ev.why ? row.ev.why : d.text });
+  });
+  return out;
 }
 // The blanks on a (locked) result that an addition may fill in.
 // Each is { path, label, input: 'text' | 'yn' | 'okbad' }.
