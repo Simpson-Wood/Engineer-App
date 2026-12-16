@@ -15,7 +15,7 @@
 // Versioning section. This is a single shared cache version covering every
 // app in the family, separate from each individual app's own version
 // number shown in its header.
-const CACHE_NAME = 'sw-engineer-apps-shell-v36';
+const CACHE_NAME = 'sw-engineer-apps-shell-v38';
 
 const APP_SHELL = [
   './',
@@ -62,6 +62,8 @@ const APP_SHELL = [
 // v34 (25 Nov 2026): timesheet v6.0 and Timesheets & leave v5.0 ("received another way", ask before replacing a sent day), merged with the v33 release.
 // v35 (25 Nov 2026): home page v4.4 ("Install the S&W app" card on phones and tablets).
 // v36 (25 Nov 2026): home page v4.5 (marked days not missing, shared Sign in), management v4.5 (Errors: not-ours summary), sw-shared.js v1.2.
+// v38 (16 Dec 2026): AOV testing v2.0 and AOV reports v2.0 (aov-shared.js v2.0): faster visit screens, device tick lists, full reports with fails (Unsatisfactory), spreadsheet import.
+// v37 (7 Dec 2026): Timesheets & leave v5.1 (past rota 12 months, Off in cover lists, Directors approve their own holiday).
 // v32 (15 Nov 2026): AOV testing v1.0 (aov-test.html, aov-report.html, aov-shared.js), home page v4.3.
 // v31 (13 Nov 2026): gate app v1.2 (one screen at a time, DHF diagrams saved for offline in gate-diagrams/, operate-the-controls checks). Every file in gate-diagrams/ must be uploaded.
 // v30 (10 Nov 2026): gate app v1.1, checklist built from the devices fitted with pass/fail answers in plain words; unfinished inspections can be deleted.

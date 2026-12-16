@@ -254,6 +254,7 @@
   .rc .short{display:none;}
   .rc.pad{visibility:hidden;}
   .rc.past{background:transparent; border-style:dashed; color:var(--grey-2); min-height:40px;}
+  .rc.old{opacity:.6;}   /* v5.1: past days (view-only) */
   .rc.off{background:#f3f2ee;}
   .rc.mine{background:var(--red-tint); border-color:var(--bad-line);}
   .rc.unset{border-style:dashed;}
@@ -303,7 +304,7 @@
       <img src="sw-logo-white.png" alt="Simpson &amp; Wood">
       <div>
         <h1>Timesheets &amp; leave</h1>
-        <p id="versionLabel">v5.0</p>
+        <p id="versionLabel">v5.1</p>
       </div>
     </a>
     <div class="right">
@@ -375,7 +376,7 @@
           <button class="btn" id="printRotaBtn"><i class="ti ti-printer"></i> Print rota</button>
         </div>
         <div id="rotaTable"><div class="empty">Loading…</div></div>
-        <div class="legend"><span><i style="background:#f3f2ee"></i>Weekend, bank holiday or shutdown (8am start)</span><span><i style="border:2px solid var(--red)"></i>Yesterday</span><span><i style="background:#e8a317;border-radius:50%"></i>Different from the rota spreadsheet</span><span>Tap a day to change it.</span></div>
+        <div class="legend"><span><i style="background:#f3f2ee"></i>Weekend, bank holiday or shutdown (8am start)</span><span><i style="border:2px solid var(--red)"></i>Yesterday</span><span><i style="background:#e8a317;border-radius:50%"></i>Different from the rota spreadsheet</span><span>Tap a day to change it. Days before yesterday are view-only.</span></div>
       </div>
     </section>
 
@@ -406,6 +407,11 @@ import {
 // this page.
 import * as SWS from './sw-shared.js';
 
+// v5.1 (7 Dec 2026): the On-call rota tab goes back 12 months (days before
+// yesterday greyed and view-only); anyone with approved holiday shows as
+// "(Off)" in the cover lists; Directors (Rob, Chris, Ange) can approve their
+// own holiday (the Firestore rules allow it too).
+
 // v5.0 (25 Nov 2026): "Received another way". A manager or the office marks
 // missing days whose timesheet came in the old way (paper, the old form), so
 // they stop showing as missing here, on the engineer's page and in reminders.
@@ -419,7 +425,7 @@ import * as SWS from './sw-shared.js';
 // shared files, error reporting, the update bar, the multi-tab cache and the
 // Microsoft-window rules (standards §1.1: straight from the tap, no going off
 // to Microsoft's page, 2-minute limit).
-const REPORT_VERSION = 'v5.0';
+const REPORT_VERSION = 'v5.1';
 
 const firebaseConfig = {
   apiKey: "AIzaSyB5foKhRfIMG91bD5QyT7hHd1XBbeQGucw",
@@ -1422,28 +1428,32 @@ function buildShortNames() {
 function shortOf(email, name) { return (email && SHORT.get(email)) || String(name || '').split(/\s+/).map(w => (w[0] || '').toUpperCase()).join('') || '?'; }
 // A month of the rota, Monday first. Days before yesterday are left blank
 // (nobody needs them); yesterday is marked in red.
+// v5.1 (this page only): opts.past shows the days before yesterday too,
+// greyed and view-only. leave.html's copy has no opts.past and is unchanged.
 function rotaCalendarHTML(monthISO, opts) {
   const [y, m] = monthISO.split('-').map(Number);
   const days = new Date(y, m, 0).getDate();
   const today = todayISO(), yday = addDays(today, -1);
   // Start from the week yesterday is in (whole weeks before that are left off).
   const ydayMon = addDays(yday, -((parseISO(yday).getDay() + 6) % 7));
-  const startDay = ydayMon.slice(0, 7) === monthISO ? +ydayMon.slice(8) : 1;
+  const startDay = !opts.past && ydayMon.slice(0, 7) === monthISO ? +ydayMon.slice(8) : 1;
   const lead = (new Date(y, m - 1, startDay).getDay() + 6) % 7;
   let h = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="rc-dn">${d}</div>`).join('');
   for (let k = 0; k < lead; k++) h += '<div class="rc pad"></div>';
   for (let d = startDay; d <= days; d++) {
     const date = `${y}-${pad(m)}-${pad(d)}`;
-    if (date < yday) { h += `<div class="rc past"><span class="n">${d}</span></div>`; continue; }
+    const old = date < yday;
+    if (old && !opts.past) { h += `<div class="rc past"><span class="n">${d}</span></div>`; continue; }
     const day = ROTA.get(date), segs = day ? segmentsOf(day) : [];
     const set = segs.some(x => x.email || x.name);
     const mine = !!opts.me && segs.some(x => x.email === opts.me);
-    const cls = ['rc', isOffDay(date) ? 'off' : '', mine ? 'mine' : '', date === yday ? 'yday' : '', date === today ? 'today' : '', set ? '' : 'unset', opts.clickable ? 'click' : ''].join(' ');
+    const click = opts.clickable && !old;
+    const cls = ['rc', isOffDay(date) ? 'off' : '', mine ? 'mine' : '', date === yday ? 'yday' : '', date === today ? 'today' : '', set ? '' : 'unset', old ? 'old' : '', click ? 'click' : ''].join(' ');
     const names = !set ? '<span class="w none">Not set</span>' : segs.map(x => `<span class="w ${opts.me && x.email === opts.me ? 'me' : ''}"><span class="full">${esc(x.name || 'Not set')}</span><span class="short">${esc(x.name || x.email ? shortOf(x.email, x.name) : '—')}</span>${segs.length > 1 ? `<small>${esc(clock(shiftStart(date) + x.s))}</small>` : ''}</span>`).join('');
     const note = date === yday ? 'Yesterday' : BANK_HOLIDAYS[date] ? 'Bank hol' : isShutdown(date) ? 'Shutdown' : '';
     const mark = opts.marks && day && isSwapped(day) ? '<span class="rc-dot" title="Changed from the rota spreadsheet"></span>' : '';
-    const tag = opts.clickable ? 'button' : 'div';
-    h += `<${tag} ${opts.clickable ? `type="button" data-rday="${date}"` : ''} class="${cls}" aria-label="${esc(longDate(date))}"><span class="n">${d}${note ? `<em>${esc(note)}</em>` : ''}</span>${names}${mark}</${tag}>`;
+    const tag = click ? 'button' : 'div';
+    h += `<${tag} ${click ? `type="button" data-rday="${date}"` : ''} class="${cls}" aria-label="${esc(longDate(date))}"><span class="n">${d}${note ? `<em>${esc(note)}</em>` : ''}</span>${names}${mark}</${tag}>`;
   }
   return `<div class="rcal">${h}</div>`;
 }
@@ -1616,9 +1626,22 @@ function isSwapped(day) {
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ═══════════════════════════════════════════════════════════════════════════
-function staffOptions(selected, blankLabel) {
+// v5.1: give a date and anyone with approved holiday that day shows as
+// "Name (Off)" (or Off AM / Off PM). They can still be picked (Rob, 7 Dec).
+function offOn(date) {
+  const out = new Map();
+  if (!date) return out;
+  LEAVE.forEach(l => {
+    if (l.status !== 'approved' || l.type !== 'holiday' || !realmT(l)) return;
+    const x = (l.days || []).find(y => y.date === date); if (!x) return;
+    const e = personEmail(l); if (e) out.set(e, x.part === 'am' ? ' AM' : x.part === 'pm' ? ' PM' : '');
+  });
+  return out;
+}
+function staffOptions(selected, blankLabel, date) {
+  const off = offOn(date);
   const list = [...STAFF.entries()].map(([e, s]) => ({ e, n: s.name || e })).sort((a, b) => a.n.localeCompare(b.n));
-  return (blankLabel ? `<option value="">${esc(blankLabel)}</option>` : '') + list.map(x => `<option value="${esc(x.e)}" ${x.e === selected ? 'selected' : ''}>${esc(x.n)}</option>`).join('');
+  return (blankLabel ? `<option value="">${esc(blankLabel)}</option>` : '') + list.map(x => `<option value="${esc(x.e)}" ${x.e === selected ? 'selected' : ''}>${esc(x.n + (off.has(x.e) ? ` (Off${off.get(x.e)})` : ''))}</option>`).join('');
 }
 const itemText = x => `${shortDate(x.date)} ${partLabel(x.date, x.s, x.e)}`;
 function dateRangeText(l) { return shortDate(l.from) + (l.to !== l.from ? ' – ' + shortDate(l.to) : ''); }
@@ -1683,8 +1706,11 @@ function renderLeaveTab() {
   $('leaveBox').innerHTML = h;
   updateLeaveCount();
 }
+// v5.1: Directors (Rob, Chris, Ange) can approve their own holiday (Rob, 7 Dec).
+// The Firestore rules check the same thing.
+function amDirector() { const s = STAFF.get(ME.email); return !!s && s.position === 'Director'; }
 function leaveCard(l) {
-  const email = personEmail(l), own = email === ME.email, open = lvOpen.has(l.id);
+  const email = personEmail(l), own = email === ME.email && !amDirector(), open = lvOpen.has(l.id);
   // What the engineer said needs cover (they're asked about the weekend either
   // side), still held by them now; older requests fall back to working it out.
   const oc = !email ? [] : Array.isArray(l.oncall) ? l.oncall.filter(x => coversRange(ROTA.get(x.date), email, x.s, x.e)) : oncallDuring(l.from, l.to, email);
@@ -1700,7 +1726,7 @@ function leaveCard(l) {
       ${l.mail && l.mail.status === 'failed' ? '<div class="warnline">The email to the office didn\'t go, so it may not have been printed.</div>' : ''}
       ${!email ? '<div class="warnline">This name isn\'t linked to anyone on the staff list yet (Management → Names to match).</div>' : ''}
       ${off.length ? `<div>Also off: ${off.map(([n, c]) => `${esc(n)} (${c} day${c === 1 ? '' : 's'})`).join(', ')}</div>` : ''}
-      ${oc.length ? `<div style="margin-top:6px"><b>Who's covering the on-call?</b> <small>(from the printed sheet)</small></div><div class="cov">${oc.map(x => `<span>${esc(itemText(x))}</span><select class="inp" data-cov="${x.date}|${x.s}|${x.e}">${staffOptions('', 'No change (' + firstName(personName(l)) + ')')}</select>`).join('')}</div>` : ''}
+      ${oc.length ? `<div style="margin-top:6px"><b>Who's covering the on-call?</b> <small>(from the printed sheet)</small></div><div class="cov">${oc.map(x => `<span>${esc(itemText(x))}</span><select class="inp" data-cov="${x.date}|${x.s}|${x.e}">${staffOptions('', 'No change (' + firstName(personName(l)) + ')', x.date)}</select>`).join('')}</div>` : ''}
     </div></div>
     <div class="acts">${own ? '<span class="warnline">Someone else has to approve your own.</span>' : `<button class="mini red" data-lv-approve="${esc(l.id)}"><i class="ti ti-check"></i> Approve</button><button class="mini" data-lv-decline="${esc(l.id)}">Decline</button>`}
       <button class="mini" data-lv-more="${esc(l.id)}">${open ? 'Less' : (oc.length ? 'Details and cover' : 'Details')}</button></div></div>`;
@@ -1953,7 +1979,7 @@ async function recordLeave() {
     LEAVE.push(local); indexLeave();
     bg.remove();
     if (token) { const err = await addToDiary(token, 'leave', local, leaveDiaryEvents(local)); if (err) toast('Saved, but the work diary wasn\'t updated: ' + err); else toast('Saved and put in the work diary'); }
-    else toast(own ? 'Saved — someone else has to approve your own' : 'Saved');
+    else toast(own ? (amDirector() ? 'Saved — approve it under To approve' : 'Saved — someone else has to approve your own') : 'Saved');
     renderLeaveTab(); renderGrid();
   });
 }
@@ -1962,6 +1988,7 @@ async function recordLeave() {
 //  ON-CALL ROTA: editing a day, printing
 // ═══════════════════════════════════════════════════════════════════════════
 async function editRotaDay(date) {
+  if (date < addDays(todayISO(), -1)) return;   // v5.1: past days are view-only
   const day = ROTA.get(date) || blankDay(date), len = shiftLen(date);
   const segs = segmentsOf(day);
   const opts = (from, to, sel) => { let h = ''; for (let t = from; t <= to; t += 30) h += `<option value="${t}" ${t === sel ? 'selected' : ''}>${esc(clock(shiftStart(date) + t))}${shiftStart(date) + t >= 1440 ? ' (next day)' : ''}</option>`; return h; };
@@ -1970,7 +1997,7 @@ async function editRotaDay(date) {
   let whole = true;
   bg.innerHTML = `<div class="modal"><h3>${esc(longDate(date))}</h3><div class="mbody">
     <p>${esc(shiftLabel(date))}${dayNote(date) ? ' · ' + esc(dayNote(date)) : ''}<br><b>On call:</b> ${esc(describeDay(day))}${day.planned ? `<br><small>Standard pattern: ${esc(day.planned)}</small>` : ''}</p>
-    <div class="field2"><label>Who</label><select class="inp" data-f="who">${staffOptions(segs.length === 1 ? segs[0].email : '', 'Nobody (not set)')}</select></div>
+    <div class="field2"><label>Who</label><select class="inp" data-f="who">${staffOptions(segs.length === 1 ? segs[0].email : '', 'Nobody (not set)', date)}</select></div>
     <div class="field2"><label>When</label><div class="seg" data-f="when"><button type="button" data-w="1" class="on">Whole shift</button><button type="button" data-w="0">Part of it</button></div></div>
     <div class="row2" data-f="range" hidden><div class="field2"><label>From</label><select class="inp" data-f="s">${opts(0, len - 30, 0)}</select></div><div class="field2"><label>To</label><select class="inp" data-f="e">${opts(30, len, len)}</select></div></div>
     <div data-f="msg" class="warnline"></div>
@@ -2059,8 +2086,10 @@ function unmatchedNames() {
   ROTA.forEach(d => { if (d.date < addDays(todayISO(), -1)) return; if (!d.email && d.name && !emailForName(d.name)) names.add(d.name); (d.parts || []).forEach(p => { if (!p.email && p.name && !emailForName(p.name)) names.add(p.name); }); });
   return names;
 }
+// v5.1: back 12 months (view-only before yesterday).
+function rotaMinMonth() { const d = parseISO(todayISO().slice(0, 7) + '-01'); d.setMonth(d.getMonth() - 12); return isoOf(d).slice(0, 7); }
 function renderRotaTab() {
-  const today = todayISO(), minMonth = addDays(today, -1).slice(0, 7);
+  const today = todayISO(), minMonth = rotaMinMonth();
   if (rotaMonth < minMonth) rotaMonth = minMonth;
   $('rotaPrev').disabled = rotaMonth <= minMonth;
   $('rotaTitle').textContent = parseISO(rotaMonth + '-01').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
@@ -2079,7 +2108,7 @@ function renderRotaTab() {
   $('swapsBox').innerHTML = h;
   $('swapsBox').hidden = !h;
   const any = [...ROTA.keys()].some(d => d.slice(0, 7) === rotaMonth);
-  $('rotaTable').innerHTML = any ? rotaCalendarHTML(rotaMonth, { clickable: true, marks: true }) : '<div class="empty">Nothing on the rota for this month yet.</div>';
+  $('rotaTable').innerHTML = any ? rotaCalendarHTML(rotaMonth, { clickable: true, marks: true, past: true }) : `<div class="empty">${rotaMonth < today.slice(0, 7) ? 'Nothing on the rota for this month.' : 'Nothing on the rota for this month yet.'}</div>`;
   updateLeaveCount();
 }
 function swapCard(s, toApprove) {
@@ -2217,7 +2246,13 @@ const NEWS_SEND = [
 const NEWS_RECV = [
   'Someone sent their timesheet the old way (paper or the old form)? <b>Tap the red Missing box</b> and choose which days the office already has. They stop showing as missing, for you and for them, and they won\'t get reminders for them. You can tick a whole week, or every missing day at once.'
 ];
-const NEWS = { management: NEWS_RECV, office: NEWS_RECV };
+// v5.1 (7 Dec)
+const NEWS_PAST = [
+  '<b>On-call rota:</b> press <b>‹</b> to see who was on call, up to 12 months back. Past days are greyed and can\'t be changed.',
+  'When you pick who covers a shift, anyone on holiday that day shows as <b>(Off)</b>. You can still pick them.'
+];
+const NEWS_DIR = ['Directors can now approve their own holiday.'];
+const NEWS = { management: NEWS_PAST.concat(NEWS_DIR), office: NEWS_PAST };
 const HELP = [
   { tab: 'Timesheets', q: 'What do the colours on the week mean?', a: '<p><b>Green</b>: done, with the hours. <b>Blue</b>: not working, or holiday that\'s booked. <b>Red</b>: missing. <b>Pale green with a tick</b>: received another way (not through the app). A <b>blue dot</b> means it\'s been changed since it was first sent. An <b>orange dot</b> means the email to the office didn\'t go: tap it to send it.</p>' },
   { tab: 'Timesheets', q: 'How do I see someone\'s timesheet?', a: '<p>Tap their box for that day. You can download the office copy from there too.</p>' },
@@ -2226,10 +2261,12 @@ const HELP = [
   { tab: 'Timesheets', q: 'How do I chase missing timesheets?', a: '<p>Press <b>Send reminders</b>. You see who\'s missing which days first, and each person gets their own email from you.</p>' },
   { tab: 'Timesheets', q: 'Why isn\'t someone on the list?', a: '<p>Only people with <b>Fills in timesheets</b> ticked in Management are shown.</p>' },
   { tab: 'Leave', q: 'How do I approve holiday?', a: '<p>It\'s at the top under <b>To approve</b>.</p><p>If they\'re on call in that time, press <b>Details and cover</b> and pick who\'s covering each shift (from the printed sheet). Leave it as "No change" if they sorted it themselves.</p><p>Press <b>Approve</b>. The rota changes, it goes in the work diary, and they get an email.</p>' },
-  { tab: 'Leave', q: 'Why can\'t I approve my own?', a: '<p>Nobody can approve their own holiday. Someone else in the office or management has to.</p>' },
+  { tab: 'Leave', q: 'Why can\'t I approve my own?', a: '<p>Only directors can approve their own holiday. Everyone else needs someone else in the office or management to approve it.</p>' },
+  { tab: 'Leave', q: 'What does "(Off)" mean in the cover list?', a: '<p>That person has holiday booked that day. You can still pick them if they\'ve said they\'ll cover.</p>' },
   { tab: 'Leave', q: 'How do I put in sick, training or holiday for someone?', a: '<p>Press <b>Record leave</b>, pick the person, what it is and the days, then Save. Holiday goes straight in the work diary.</p>' },
   { tab: 'Leave', q: 'How do I cancel someone\'s holiday?', a: '<p>Tap their name on the calendar, then <b>Cancel this leave</b>. They get an email. The on-call rota doesn\'t change back by itself.</p>' },
   { tab: 'Leave', q: 'What\'s "Work diary to sort"?', a: '<p>Something didn\'t go into (or come out of) the info@ calendar. Press the button on it to try again.</p>' },
+  { tab: 'On-call rota', q: 'Can I see who was on call before?', a: '<p>Yes. Press <b>‹</b> to go back, up to 12 months. Days before yesterday are greyed and can\'t be changed.</p>' },
   { tab: 'On-call rota', q: 'How do I change who\'s on call?', a: '<p>Tap the day. Pick who, and either the <b>whole shift</b> or <b>part of it</b>, then Save. Every change is kept, so you can see the history at the bottom.</p>' },
   { tab: 'On-call rota', q: 'How do I approve a swap?', a: '<p>Swaps both engineers have agreed are at the top under <b>Swaps to approve</b>. Press <b>Approve</b>: the rota changes, it goes in the diary, and both of them get an email.</p><p>Swaps still waiting for the other engineer go <b>red</b> after 48 hours, or when the shift is less than 48 hours away.</p>' },
   { tab: 'On-call rota', q: 'What do the colours mean?', a: '<p><b>Grey</b>: a weekend, bank holiday or shutdown day (8am to 8am). <b>Red border</b>: yesterday. An <b>orange dot</b>: it\'s different from the rota spreadsheet (a swap, or cover for holiday).</p>' },

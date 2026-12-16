@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-//  aov-shared.js — AOV testing: the logic both AOV pages use   v1.0
+//  aov-shared.js — AOV testing: the logic both AOV pages use   v2.0
 //  15 Nov 2026. One copy of the test rules, the visit plan, the result
 //  logic, coverage, the "Notes for the client" and the battery sums, so
 //  aov-test.html and aov-report.html can never disagree about what a
@@ -13,7 +13,13 @@
 //  equipment and scenarios (its "set-up") are approved. Until then results
 //  are kept as "Unverified": the evidence is saved, QS decides.
 // ═══════════════════════════════════════════════════════════════════════════
-export const AOV_SHARED_VERSION = '1.1';
+export const AOV_SHARED_VERSION = '2.0';
+// v2.0 (16 Dec 2026, Rob): several devices in one scenario (a tick list),
+// fire alarm devices checked by ticking them off (no look screen of their own),
+// every battery needs a reading, blanks on a failed check can be filled in
+// later without a retest ("additions"), commas accepted in numbers, and the
+// overall result reads Satisfactory / Unsatisfactory. A full report needs
+// every check done; it no longer needs every check passed.
 
 // ── Small helpers (same as gate-shared.js) ─────────────────────────────────
 export const newId = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -25,7 +31,8 @@ export const monthLabel = ym => { if (!ym) return ''; const [y, m] = ym.split('-
 export const timeLabel = iso => { if (!iso) return ''; const d = new Date(iso); let h = d.getHours(); const m = d.getMinutes(), ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return h + (m ? ':' + pad2(m) : '') + ap; };
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const clone = o => JSON.parse(JSON.stringify(o));
-export const num = v => (v === '' || v == null || isNaN(Number(v))) ? null : Number(v);
+// v2.0: a comma works as a decimal point ("12,8" is 12.8).
+export const num = v => { if (v === '' || v == null) return null; const t = String(v).trim().replace(/,/g, '.'); if (t === '' || isNaN(Number(t))) return null; return Number(t); };
 export const fmt = (n, dp = 0) => n == null || isNaN(n) ? '' : Number(n).toFixed(dp);
 export function addMonths(ym, n) { const [y, m] = ym.split('-').map(Number); const t = (y * 12 + (m - 1)) + n; return `${Math.floor(t / 12)}-${pad2((t % 12) + 1)}`; }
 export const monthOf = iso => String(iso).slice(0, 7);
@@ -155,6 +162,17 @@ const PRE = [['pre_panel', 'Panel shows normal'], ['pre_logbook', 'Logbook on si
 export const activeAssets = site => (site.assets || []).filter(a => a.status !== 'retired');
 export const systemName = (site, id) => { const s = (site.systems || []).find(x => x.id === id); if (!s) return ''; const b = (site.blocks || []).find(x => x.id === s.blockId); return (b ? b.name + ' · ' : '') + s.name; };
 export const assetName = a => `${typeLabel(a.type)}${a.ref ? ' ' + a.ref : ''}`;
+// v2.0: a fire alarm device (detector or call point on the fire alarm, not the
+// AOV system's own) has no look screen. It is checked by ticking it off in its
+// scenario. Ticked in set-up (Rob, 16 Dec 2026).
+export const INPUT_KINDS = ['detector', 'manual', 'frs', 'interface'];
+export const isFireAlarmDevice = a => !!(a && a.fireAlarm && INPUT_KINDS.includes(a.type));
+// A scenario with a tick list of devices that all do exactly the same thing.
+export const triggerIdsOf = s => ((s && s.triggerIds) || []).filter(Boolean);
+export const isGroupScenario = s => triggerIdsOf(s).length > 0;
+// Look checks are shown one area per screen: the system, then the floor.
+export const areaKey = a => [a.systemId || '', String(a.floor || '').trim().toLowerCase() || '~'].join('|');
+export const areaLabel = a => String(a.floor || '').trim() ? 'Floor: ' + String(a.floor).trim() : 'No floor given';
 export function scopeSystems(site, visit) {
   const all = (site.systems || []).map(s => s.id);
   const sc = (visit && visit.scope && visit.scope.systems) || [];
@@ -165,7 +183,7 @@ export function buildPlan(site, visit) {
   const partial = PARTIAL_TYPES.includes(type);
   const affA = new Set((visit.change && visit.change.assets) || []), affS = new Set((visit.change && visit.change.scenarios) || []);
   const inScopeA = a => sys.includes(a.systemId) && (!partial || affA.has(a.id));
-  const scenarios = (site.scenarios || []).filter(s => sys.includes(s.systemId) && !s.retired && (!partial || affS.has(s.id) || Object.keys(s.expected || {}).some(id => affA.has(id))));
+  const scenarios = (site.scenarios || []).filter(s => sys.includes(s.systemId) && !s.retired && (!partial || affS.has(s.id) || Object.keys(s.expected || {}).some(id => affA.has(id)) || triggerIdsOf(s).some(id => affA.has(id)) || affA.has(s.inputAssetId)));
   // H: what changed (first, so the plan follows it)
   if (partial) out.push({ key: 'chg_record', kind: 'change', group: 'Start', title: 'What was changed' });
   // A: before testing
@@ -176,7 +194,7 @@ export function buildPlan(site, visit) {
     out.push({ key: 'bldg_change', kind: 'bldg', group: 'Before testing', title: 'Building changes' });
   }
   // B: look only, one asset at a time
-  activeAssets(site).filter(inScopeA).forEach(a => out.push({ key: 'look_' + a.id, kind: 'look', group: 'Look checks', title: assetName(a), sub: [systemName(site, a.systemId), a.location].filter(Boolean).join(' · '), assetId: a.id, systemId: a.systemId }));
+  activeAssets(site).filter(inScopeA).filter(a => !isFireAlarmDevice(a)).forEach(a => out.push({ key: 'look_' + a.id, kind: 'look', group: 'Look checks', title: assetName(a), sub: [systemName(site, a.systemId), a.location].filter(Boolean).join(' · '), assetId: a.id, systemId: a.systemId }));
   // C: one scenario at a time
   scenarios.forEach(s => out.push({ key: 'sc_' + s.id, kind: 'scenario', group: 'Scenarios', title: s.name || 'Scenario', sub: systemName(site, s.systemId), scenarioId: s.id, systemId: s.systemId }));
   (site.systems || []).filter(s => sys.includes(s.id) && s.comfortVent && !partial).forEach(s => out.push({ key: 'comfort_' + s.id, kind: 'comfort', group: 'Scenarios', title: 'Fire signal overrides comfort ventilation', sub: systemName(site, s.id), systemId: s.id }));
@@ -226,6 +244,12 @@ export function missingInResult(check, r, site) {
       if ((s.indications || '').trim() && !r.indications) m.push('Did the other outputs happen?');
       if (!r.reset) m.push('Did everything reset?');
       if (r.reset === 'no' && !String(r.resetNote || '').trim()) m.push('Say what did not reset');
+      // v2.0: a tick list of devices. Unticked ones are "not tested", not missing.
+      if (isGroupScenario(s)) {
+        const t = r.triggers || {};
+        if (!triggerIdsOf(s).some(id => t[id])) m.push('Tick the devices you set off');
+        triggerIdsOf(s).forEach(id => { if (t[id] === 'bad' && !String((r.triggerNotes || {})[id] || '').trim()) { const a = (site.assets || []).find(x => x.id === id); m.push(`Say what happened with ${a ? assetName(a) : 'a device'}`); } });
+      }
       break;
     }
     case 'comfort': if (!r.answer) m.push('Answer the question'); break;
@@ -233,7 +257,9 @@ export function missingInResult(check, r, site) {
       const p = (site.supplies || []).find(x => x.id === pid) || {}, q = (r.sup || {})[pid] || {}, nm = p.name || 'supply';
       if (q.cant) { if (!String(q.cantWhy || '').trim()) m.push(nm + ': say why it could not be tested'); return; }
       powerQs(p).forEach(k => { if (!q[k]) m.push(nm + ': ' + POWER_Q[k]); });
-      if (!(q.readings || []).some(x => x && x.v != null && x.v !== '')) m.push(nm + ': record the battery readings');
+      // v2.0 (Rob, 16 Dec): every battery needs its own reading, not just one.
+      const nB = Math.max(1, Number((p.batteries || {}).count) || 1);
+      for (let i = 0; i < nB; i++) { const x = (q.readings || [])[i]; if (!(x && x.v != null && String(x.v).trim() !== '')) m.push(`${nm}: battery ${i + 1} reading`); }
     }); break;
     case 'currents': if (num(r.standbyA) == null || num(r.fireA) == null) m.push('Enter both currents'); break;
     case 'calc': break;   // checked from the supply record (calcMissing)
@@ -293,6 +319,12 @@ export function evaluate(check, r, ctx) {
       if (no(r.reset)) fail.push('Did not reset: ' + (r.resetNote || ''));
       if (r.method === 'local') unv.push('Simulated at the panel only, not end to end');
       if (!ctx.setupApproved && !(ctx.visit && ctx.visit.baselineDecision)) unv.push('The expected sequence for this site is not approved yet');
+      if (isGroupScenario(s)) {
+        const t = r.triggers || {}, nameOf = id => { const a = (site.assets || []).find(x => x.id === id); return a ? assetName(a) + (a.location ? ' (' + a.location + ')' : '') : 'A device'; };
+        triggerIdsOf(s).forEach(id => { if (t[id] === 'bad') fail.push(`${nameOf(id)} did not set it off properly: ${(r.triggerNotes || {})[id] || ''}`); });
+        const untested = triggerIdsOf(s).filter(id => !t[id]);
+        if (!fail.length && untested.length) return { state: 'nottested', why: `${untested.length} of ${triggerIdsOf(s).length} devices not tested: ${untested.slice(0, 12).map(nameOf).join(', ')}${untested.length > 12 ? ' and ' + (untested.length - 12) + ' more' : ''}`, untested };
+      }
       break;
     }
     case 'comfort': if (no(r.answer)) fail.push('Comfort ventilation did not give way to the fire signal'); break;
@@ -326,11 +358,60 @@ export function evaluate(check, r, ctx) {
   if (unv.length) return { state: 'unverified', why: unv.join('; ') };
   return { state: 'pass', why: noted };
 }
+// ── Additions (v2.0, Rob 16 Dec 2026) ──────────────────────────────────────
+// A failed answer is locked and never changed. If something was left blank on
+// it (a battery reading, a note), it can be filled in later as an "addition":
+// a separate record { addTo: <the locked result's key>, fill: { path: value } }.
+// An addition only ever fills a blank: anything already answered stays exactly
+// as it was, so a fail can never be turned into a pass this way.
+const isBlank = v => v == null || (typeof v === 'string' && v.trim() === '');
+function getPath(o, path) { return path.split('.').reduce((x, k) => (x == null ? undefined : x[k]), o); }
+function setPath(o, path, val) { const ps = path.split('.'); let x = o; for (let i = 0; i < ps.length - 1; i++) { if (x[ps[i]] == null || typeof x[ps[i]] !== 'object') x[ps[i]] = /^\d+$/.test(ps[i + 1]) ? [] : {}; x = x[ps[i]]; } x[ps[ps.length - 1]] = val; }
+export const resultKeyOf = (key, rec) => rec && rec.retestOf ? `${key}__rt${rec.n}` : key;
+export function applyAdditions(rec, targetKey, results) {
+  if (!rec) return rec;
+  const adds = Object.values(results || {}).filter(x => x && x.addTo === targetKey && x.fill).sort((a, b) => (a.n || 0) - (b.n || 0));
+  if (!adds.length) return rec;
+  const out = clone(rec), added = [];
+  adds.forEach(ad => Object.entries(ad.fill || {}).forEach(([path, val]) => { if (isBlank(val) || !isBlank(getPath(rec, path))) return; if (!isBlank(getPath(out, path))) return; setPath(out, path, val); added.push({ path, by: ad.byName || ad.by, at: ad.atISO }); }));
+  if (added.length) out._added = added;
+  return out;
+}
 // Original + retests for one key: the latest retest decides, the original fail is kept.
 export function resultsFor(key, results) {
-  const orig = results[key] || null;
-  const rts = Object.values(results).filter(x => x && x.retestOf === key).sort((a, b) => (a.n || 0) - (b.n || 0));
+  const raw = results[key] || null, orig = raw ? applyAdditions(raw, key, results) : null;
+  const rts = Object.values(results).filter(x => x && x.retestOf === key).sort((a, b) => (a.n || 0) - (b.n || 0)).map(x => applyAdditions(x, `${key}__rt${x.n}`, results));
   return { orig, retests: rts, latest: rts.length ? rts[rts.length - 1] : orig };
+}
+// The blanks on a (locked) result that an addition may fill in.
+// Each is { path, label, input: 'text' | 'yn' | 'okbad' }.
+export function blankSlots(check, r, site) {
+  const out = []; if (!r || r.cant) return out;
+  const blank = p => isBlank(getPath(r, p));
+  switch (check.kind) {
+    case 'power': (check.supplyIds || []).forEach(pid => {
+      const p = (site.supplies || []).find(x => x.id === pid) || {}, q = (r.sup || {})[pid] || {}, nm = p.name || 'Supply', base = `sup.${pid}`;
+      if (q.cant) return;
+      const nB = Math.max(1, Number((p.batteries || {}).count) || 1);
+      for (let i = 0; i < nB; i++) if (blank(`${base}.readings.${i}.v`)) out.push({ path: `${base}.readings.${i}.v`, label: `${nm}: battery ${i + 1} reading (volts)`, input: 'text' });
+      powerQs(p).concat(p.ownMains === false ? [] : ['faultInput']).forEach(k => { if (blank(`${base}.${k}`)) out.push({ path: `${base}.${k}`, label: `${nm}: ${POWER_Q[k]}`, input: 'yn' }); });
+      if (blank(`${base}.method`)) out.push({ path: `${base}.method`, label: `${nm}: how you measured (state of the panel)`, input: 'text' });
+    });
+      if (blank('instrument')) out.push({ path: 'instrument', label: 'Test instrument', input: 'text' });
+      break;
+    case 'look': Object.entries(r.items || {}).forEach(([k, v]) => { if (v === 'bad' && blank(`notes.${k}`)) out.push({ path: `notes.${k}`, label: `What is wrong: ${LOOK_ITEMS[k]}`, input: 'text' }); }); break;
+    case 'scenario': {
+      const s = (site.scenarios || []).find(x => x.id === check.scenarioId) || {};
+      Object.keys(s.expected || {}).forEach(aid => { const o = (r.outputs || {})[aid] || {}, a = (site.assets || []).find(x => x.id === aid); if (a && o.state && blank(`outputs.${aid}.note`)) out.push({ path: `outputs.${aid}.note`, label: `Note for ${assetName(a)}`, input: 'text' }); });
+      if (blank('inputUsed')) out.push({ path: 'inputUsed', label: 'Device you actually used', input: 'text' });
+      if (r.reset === 'no' && blank('resetNote')) out.push({ path: 'resetNote', label: 'What did not reset', input: 'text' });
+      break;
+    }
+    case 'pre': if (blank('note')) out.push({ path: 'note', label: 'What you found', input: 'text' }); break;
+    case 'restore': ['what', 'state', 'spokeTo'].forEach(k => { if (r.restored === 'no' && blank(k)) out.push({ path: k, label: { what: 'What isn\'t restored', state: 'How it is being left', spokeTo: 'Who you spoke to' }[k], input: 'text' }); }); break;
+    case 'inlets': if (blank('note')) out.push({ path: 'note', label: 'What is different', input: 'text' }); break;
+  }
+  return out;
 }
 export function evaluateAll(plan, results, ctx) {
   const rows = plan.map(c => {
@@ -342,13 +423,18 @@ export function evaluateAll(plan, results, ctx) {
   const tally = { pass: count('pass'), fail: count('fail'), nottested: count('nottested'), unverified: count('unverified'), pending: count('pending') + count('incomplete'), total: rows.length };
   return { rows, tally, overall: overallOf(tally, rows, ctx) };
 }
-// Never a full pass unless every check passed and everything is restored.
+// v2.0 (Rob, 16 Dec 2026): the overall result reads Satisfactory or
+// Unsatisfactory; single checks still say Pass or Fail. A FULL report needs
+// every check done (complete); it can have fails in it, and then it reads
+// Unsatisfactory with the fails listed as defects. Only a visit that wasn't
+// finished, or one with nothing to judge against (Unverified), is limited.
 export function overallOf(t, rows, ctx) {
   const unrestored = rows.some(x => x.check.kind === 'restore' && x.latest && x.latest.restored === 'no');
-  if (t.fail) return { label: 'Fail', cls: 'bad', text: `${t.fail} check${t.fail > 1 ? 's' : ''} failed.` + (t.pending + t.nottested ? ` ${t.pending + t.nottested} not done.` : '') + (unrestored ? ' Not everything was put back to normal.' : '') };
-  if (t.pending || t.nottested) return { label: 'Incomplete', cls: 'warn', text: `${t.pending + t.nottested} check${t.pending + t.nottested > 1 ? 's' : ''} not done.` };
-  if (t.unverified) return { label: 'Unverified', cls: 'warn', text: `${t.unverified} check${t.unverified > 1 ? 's' : ''} recorded without approved criteria. QS decides.` };
-  return { label: 'Pass', cls: 'good', text: 'Every check in the plan passed.' };
+  const notDone = t.pending + t.nottested, complete = !notDone;
+  if (t.fail) return { label: 'Unsatisfactory', cls: 'bad', complete, full: complete, text: `${t.fail} check${t.fail > 1 ? 's' : ''} failed.` + (notDone ? ` ${notDone} not done.` : '') + (unrestored ? ' Not everything was put back to normal.' : '') };
+  if (notDone) return { label: 'Incomplete', cls: 'warn', complete: false, full: false, text: `${notDone} check${notDone > 1 ? 's' : ''} not done.` };
+  if (t.unverified) return { label: 'Unverified', cls: 'warn', complete: true, full: false, text: `${t.unverified} check${t.unverified > 1 ? 's' : ''} recorded without approved criteria. QS decides.` };
+  return { label: 'Satisfactory', cls: 'good', complete: true, full: true, text: 'Every check in the plan passed.' };
 }
 
 // ── Coverage for the schedule (spec: completed coverage is not pass status)
@@ -363,7 +449,10 @@ export function coverage(site, plan, rows) {
       const s = (site.scenarios || []).find(x => x.id === c.scenarioId) || {};
       // an asset only counts as failed if its own part went wrong
       Object.entries(s.expected || {}).forEach(([aid, exp]) => { const o = ((r && r.outputs) || {})[aid] || {}; const bad = row.ev.state === 'fail' && ((exp === 'open' && o.state !== 'opened') || (exp === 'closed' && o.state !== 'stayed') || Object.values(o.moving || {}).includes('bad')); add(aid, row, bad); });
-      if (s.inputAssetId && !(s.expected || {})[s.inputAssetId]) add(s.inputAssetId, row, row.ev.state === 'fail' && r && (r.panelFire === 'no'));
+      if (s.inputAssetId && !(s.expected || {})[s.inputAssetId] && !isGroupScenario(s)) add(s.inputAssetId, row, row.ev.state === 'fail' && r && (r.panelFire === 'no'));
+      // v2.0: each device on a tick list counts on its own
+      triggerIdsOf(s).forEach(aid => { const c2 = by[aid]; if (!c2) return; const t = ((r && r.triggers) || {})[aid]; c2.total++; c2.keys.push(row.check.key);
+        if (t === 'ok' || t === 'bad') { c2.done++; if (t === 'bad') c2.failed++; } else if (['pending', 'incomplete'].includes(row.ev.state)) c2.pending++; else { c2.done++; c2.blocked++; } });
     }
   });
   // missing set-up: an active moving asset with no scenario
@@ -431,9 +520,10 @@ export function setupGaps(site) {
   if (!activeAssets(site).length) gaps.push('Add the equipment.');
   activeAssets(site).forEach(a => { if (!a.systemId) gaps.push(`${assetName(a)}: choose its system.`); if (!a.location) gaps.push(`${assetName(a)}: say where it is.`); });
   if (!(site.scenarios || []).filter(s => !s.retired).length) gaps.push('Add at least one scenario (what sets it off and what should happen).');
-  (site.scenarios || []).filter(s => !s.retired).forEach(s => { if (!String(s.inputRef || '').trim() && !String(s.inputLocation || '').trim()) gaps.push(`${s.name || 'A scenario'}: say which device sets it off.`); if (!Object.values(s.expected || {}).some(v => v === 'open')) gaps.push(`${s.name || 'A scenario'}: choose what should open.`); });
+  (site.scenarios || []).filter(s => !s.retired).forEach(s => { if (!String(s.inputRef || '').trim() && !String(s.inputLocation || '').trim() && !s.inputAssetId && !isGroupScenario(s)) gaps.push(`${s.name || 'A scenario'}: say which device sets it off.`); if (!Object.values(s.expected || {}).some(v => v === 'open')) gaps.push(`${s.name || 'A scenario'}: choose what should open.`); });
   activeAssets(site).filter(a => (ASSET_TYPES[a.type] || {}).moves).forEach(a => { if (!(site.scenarios || []).some(s => !s.retired && (s.expected || {})[a.id] === 'open')) flags.push(`${assetName(a)} is not opened by any scenario.`); if (a.type === 'shaftDoor' && (!a.holdMethod || a.holdMethod === 'Not known')) flags.push(`${assetName(a)}: how it is held shut is not known.`); });
   activeAssets(site).forEach(a => { const n = clientNoteForAsset(a); if (n) flags.push(n); });
+  activeAssets(site).filter(isFireAlarmDevice).forEach(a => { if (!(site.scenarios || []).some(s => !s.retired && (triggerIdsOf(s).includes(a.id) || s.inputAssetId === a.id))) flags.push(`${assetName(a)} is a fire alarm device but isn't in any scenario, so it never gets checked.`); });
   if (!(site.supplies || []).filter(p => !p.retired).length) flags.push('No power supply recorded.');
   return { gaps, flags };
 }
